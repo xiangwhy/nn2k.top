@@ -70,13 +70,13 @@ frontmatter 字段（schema 见 `src/content.config.ts`）：
 代码仓库：[github.com/xiangwhy/nn2k.top](https://github.com/xiangwhy/nn2k.top)
 线上地址：https://nn2k.top
 
-部署走 **Cloudflare Pages + GitHub 集成**：push 到 `main` 自动构建+部署。
+部署走 **Cloudflare Workers Builds + GitHub 集成**：push 到 `main` 自动构建+部署。
 
-实际部署载体是 **Cloudflare Workers** —— 不是纯 Pages 静态托管。原因：CF Pages 检测到 `@astrojs/cloudflare` adapter 生成的 `dist/wrangler.json` 后会自动跑 `npx wrangler deploy`，把 `dist/client/` 作为 Workers Assets 部署。这个路径下：
+载体是 **Cloudflare Workers**。`@astrojs/cloudflare` v15 起**不再支持 Pages 部署**（官方明确声明），配置也不再读 wrangler 文件 —— 统一走项目根的 `cloudflare.config.ts`，部署用 `cf` CLI 而不是 wrangler：
 
 - 站点运行在 `*.workers.dev`（当前 `nn2k-top.nn2k.workers.dev`）
-- 自定义域 `nn2k.top` 通过 Workers → Triggers → Custom Domains 绑定
-- 自定义域配置在 Cloudflare dashboard 的 **Workers**，不是 Pages
+- 自定义域 `nn2k.top` 在 Workers → Triggers → Custom Domains 上绑定
+- 构建产物在 `.cloudflare/output/v1/`：`workers/default/assets` 是静态资源，`workers/default` 是 worker 入口
 
 ### 首次部署（参考）
 
@@ -86,18 +86,20 @@ frontmatter 字段（schema 见 `src/content.config.ts`）：
 gh repo create nn2k.top --public --source=. --remote=origin --push
 ```
 
-**2. CF Pages 创建项目**
-- [dash.cloudflare.com](https://dash.cloudflare.com/?to=/:account/pages) → Workers & Pages → Create application → Pages → Connect to Git
-- 选 `xiangwhy/nn2k.top`
+**2. CF 创建 Worker 项目 + 接 GitHub**
+- [dash.cloudflare.com](https://dash.cloudflare.com/) → Workers & Pages → Create application → Create Worker
+- Worker 名字填 `nn2k-top`（要和 `cloudflare.config.ts` 里的 `worker.name` 一致，否则部署会建出另一个 Worker）
+- 进 **Builds** tab → Connect to Git → 选 `xiangwhy/nn2k.top`
 
 **3. Build 配置**
 
-| 字段               | 值                              |
-| ------------------ | ------------------------------- |
-| Framework preset   | Astro                           |
-| Build command      | `pnpm build`                    |
-| Deploy command     | `npx wrangler deploy`（**不要清空**） |
-| Root directory     | （留空）                        |
+| 字段           | 值                        |
+| -------------- | ------------------------- |
+| Build command  | `pnpm build`              |
+| Deploy command | `npx cf deploy --prebuilt` |
+| Root directory | （留空）                  |
+
+`--prebuilt` 让部署命令直接用上一步构建出的 `.cloudflare/output/v1/`，不重复构建一遍。
 
 **4. 环境变量**
 
@@ -116,7 +118,20 @@ gh repo create nn2k.top --public --source=. --remote=origin --push
 
 ### 日常部署
 
-改完代码 `git push`，CF Pages 自动重新构建+部署，约 1 分钟生效。
+改完代码 `git push`，Workers Builds 自动重新构建+部署，约 1 分钟生效。
+
+### 本地验证（不需要登录，不会真上传）
+
+```sh
+pnpm build                # 产物落在 .cloudflare/output/v1/
+npx cf deploy --dry-run   # 跑一遍部署前检查：资源文件、绑定、配置
+```
+
+### 旧的 CF Pages 项目
+
+v14 时代靠 CF Pages 检测 `dist/wrangler.json` 自动跑 `wrangler deploy`；v15 不再生成这个文件，那条路已经失效。
+
+把 Pages 项目的 GitHub 集成断开（Pages 项目 → Settings → Builds & deployments → Disconnect），否则它会跟 Workers Builds 抢着构建。Pages 项目本身留着不用管，也可以删掉。
 
 ## 目录速览
 

@@ -25,3 +25,6 @@ pnpm-debug.log*
 
 # wrangler local dev state
 .wrangler/
+
+# @astrojs/cloudflare v15 build output
+.cloudflare/
