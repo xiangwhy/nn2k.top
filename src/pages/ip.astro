@@ -97,12 +97,17 @@ const PING_SITES = [
     <section class="sources" aria-labelledby="sources-title">
       <div class="sources-head">
         <h2 id="sources-title">其他站点看到的 IP</h2>
-        <span
-          class="source-summary"
-          id="source-summary"
-          role="status"
-          aria-live="polite"
-        ></span>
+        <span class="source-status">
+          <span
+            class="source-summary"
+            id="source-summary"
+            role="status"
+            aria-live="polite"
+          ></span>
+          <button type="button" class="retry-btn" id="source-retry" hidden>
+            重试
+          </button>
+        </span>
       </div>
       <p class="source-note">
         下面这些站点以及顶部的 IPv4 / IPv6 探测（icanhazip.com、ident.me）都由你的浏览器直接访问。不同站点看到不同 IP，多半是走了分流。
@@ -188,18 +193,24 @@ const PING_SITES = [
     group: Group;
     url: string;
     tries?: number;
+    delay?: number;
     parse: (text: string) => { ip: string; detail: string } | null;
+    fallback?: {
+      url: string;
+      parse: (text: string) => { ip: string; detail: string } | null;
+    };
   };
 
   // ipip.net's flaky 400s: as an HTTP status → retry; without ACAO the browser
   // turns it into a thrown TypeError → retry that too. A timeout means the host
   // is unreachable, so don't spend another timeout on it.
-  async function fetchText(url: string, tries = 1): Promise<string> {
+  async function fetchText(url: string, tries = 1, delay = 600): Promise<string> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= tries; attempt++) {
       try {
         const res = await fetch(url, {
           cache: 'no-store',
+          referrerPolicy: 'no-referrer',
           signal: AbortSignal.timeout(8000),
         });
         if (res.ok) return await res.text();
@@ -213,7 +224,7 @@ const PING_SITES = [
           break;
         }
       }
-      if (attempt < tries) await new Promise((r) => setTimeout(r, 600));
+      if (attempt < tries) await new Promise((r) => setTimeout(r, delay));
     }
     throw lastError;
   }
@@ -411,21 +422,31 @@ const PING_SITES = [
     国内: { v4: new Map(), v6: new Map() },
     国际: { v4: new Map(), v6: new Map() },
   };
-  const groupPending: Record<Group, number> = { 国内: 2, 国际: 4 };
+  const groupPending: Record<Group, number> = { 国内: 0, 国际: 0 };
   const groupResponded: Record<Group, number> = { 国内: 0, 国际: 0 };
 
   const sources: Source[] = [
     {
       name: 'ipip.net',
       group: '国内',
-      url: 'https://myip.ipip.net/',
-      tries: 4,
+      // /json gives IP + 归属地 but 400s ~half the time; /s is the slim, reliable IP echo.
+      url: 'https://myip.ipip.net/json',
+      tries: 5,
+      delay: 300,
       parse: (text) => {
-        const m = text.match(
-          /当前\s*IP[：:]\s*(\S+)\s*来自于[：:]\s*([\s\S]+)/,
-        );
-        if (!m) return null;
-        return { ip: m[1], detail: m[2].replace(/\s+/g, ' ').trim() };
+        const d = JSON.parse(text);
+        const ip = d?.data?.ip;
+        const location = Array.isArray(d?.data?.location)
+          ? d.data.location.filter(Boolean).join(' ')
+          : '';
+        return typeof ip === 'string' ? { ip, detail: location } : null;
+      },
+      fallback: {
+        url: 'https://myip.ipip.net/s',
+        parse: (text) => {
+          const ip = text.trim();
+          return IP_RE.test(ip) ? { ip, detail: '' } : null;
+        },
       },
     },
     {
@@ -491,14 +512,18 @@ const PING_SITES = [
 
   const TOTAL_SOURCES = sources.length + 1; // + pconline (JSONP)
   const summaryEl = document.getElementById('source-summary')!;
+  const retryBtn = document.getElementById('source-retry') as HTMLButtonElement;
 
   let done = 0;
   let responded = 0;
   const seenIps = new Set<string>();
+  const failedJobs: (() => void)[] = [];
 
   function updateSummary() {
+    retryBtn.hidden = !(done === TOTAL_SOURCES && responded < TOTAL_SOURCES);
     if (responded === 0) {
-      summaryEl.textContent = done === TOTAL_SOURCES ? '都没响应' : '';
+      summaryEl.textContent =
+        done === TOTAL_SOURCES ? '都没响应' : done > 0 ? '读取中…' : '';
       return;
     }
     summaryEl.textContent = `已响应 ${responded}/${TOTAL_SOURCES} · ${seenIps.size} 个不同 IP`;
@@ -576,22 +601,47 @@ const PING_SITES = [
     renderGroup(group);
   }
 
-  for (const source of sources) {
-    fetchText(source.url, source.tries)
+  function retryJob(start: () => void) {
+    done -= 1;
+    start();
+    updateSummary();
+  }
+
+  function startSource(source: Source) {
+    groupPending[source.group] += 1;
+    renderGroup(source.group);
+    fetchText(source.url, source.tries, source.delay)
       .then((text) => {
         const parsed = source.parse(text);
         if (!parsed?.ip) throw new Error('unparsable');
+        return parsed;
+      })
+      .catch(() => {
+        const fb = source.fallback;
+        if (!fb) throw new Error('failed');
+        return fetchText(fb.url, 3, 300).then((text) => {
+          const parsed = fb.parse(text);
+          if (!parsed?.ip) throw new Error('unparsable');
+          return parsed;
+        });
+      })
+      .then((parsed) => {
         recordResult(source.group, source.name, parsed.ip, parsed.detail);
       })
-      .catch(() => recordFailure(source.group));
+      .catch(() => {
+        failedJobs.push(() => retryJob(() => startSource(source)));
+        recordFailure(source.group);
+      });
   }
 
   // pconline has no CORS headers, so load its JSONP inside a sandboxed iframe
   // (opaque origin) and take only the IP back via postMessage. Its WAF is
   // flaky like ipip.net's, so failed loads are retried.
-  (function probePconline() {
-    const MAX_TRIES = 5;
+  function startPconline() {
+    const MAX_TRIES = 8;
     let attempt = 0;
+    groupPending['国内'] += 1;
+    renderGroup('国内');
 
     const tryOnce = () => {
       attempt += 1;
@@ -616,8 +666,11 @@ const PING_SITES = [
         settled = true;
         cleanup();
         if (res) recordResult('国内', 'pconline', res.ip, res.detail);
-        else if (attempt < MAX_TRIES) setTimeout(tryOnce, 800);
-        else recordFailure('国内');
+        else if (attempt < MAX_TRIES) setTimeout(tryOnce, 900);
+        else {
+          failedJobs.push(() => retryJob(startPconline));
+          recordFailure('国内');
+        }
       };
 
       onMessage = (e: MessageEvent) => {
@@ -646,13 +699,22 @@ const PING_SITES = [
         '<!doctype html><meta name="referrer" content="no-referrer">' +
         '<script>window.IPCallBack = function (d) {' +
         "parent.postMessage({ pconline: d }, '*'); };" +
-        '<\/script><script src="https://whois.pconline.com.cn/ipJson.jsp" ' +
-        'onerror="parent.postMessage({ pconlineError: true }, \'*\')"><\/script>';
+        '<\/script><script src="https://whois.pconline.com.cn/ipJson.jsp?t=' +
+        Date.now() +
+        '" onerror="parent.postMessage({ pconlineError: true }, \'*\')"><\/script>';
       document.body.append(frame);
     };
 
     tryOnce();
-  })();
+  }
+
+  retryBtn.addEventListener('click', () => {
+    retryBtn.hidden = true;
+    for (const job of failedJobs.splice(0)) job();
+  });
+
+  for (const source of sources) startSource(source);
+  startPconline();
 
   // --- 查询任意 IP ---
 
@@ -1086,10 +1148,37 @@ const PING_SITES = [
     font-size: var(--t-xl);
   }
 
+  .source-status {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+  }
+
   .source-summary {
     font-family: var(--ff-mono);
     font-size: var(--t-xs);
     color: var(--c-muted);
+  }
+
+  .retry-btn {
+    font-family: var(--ff-mono);
+    font-size: var(--t-xs);
+    color: var(--c-seal);
+    background: transparent;
+    border: 1px solid var(--c-rule);
+    border-radius: 2px;
+    padding: 0.1rem var(--s-2);
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+  }
+
+  .retry-btn:hover {
+    border-color: var(--c-seal);
+  }
+
+  .retry-btn:focus-visible {
+    outline: 2px solid var(--c-seal);
+    outline-offset: 2px;
   }
 
   .source-note {
