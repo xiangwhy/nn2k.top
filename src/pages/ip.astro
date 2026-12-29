@@ -42,6 +42,38 @@ import Base from '../layouts/Base.astro';
       </div>
     </dl>
 
+    <section class="lookup" aria-labelledby="lookup-title">
+      <h2 id="lookup-title">查询其他 IP</h2>
+      <p class="lookup-note">
+        输入任意 IPv4 或 IPv6 地址，看它的归属地和运营商。查询由浏览器直接发往 ipwho.is，失败时改用 ipinfo.io。
+      </p>
+      <form class="lookup-form" id="lookup-form">
+        <input
+          class="lookup-input"
+          id="lookup-input"
+          name="q"
+          type="text"
+          aria-label="IP 地址"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="例如 8.8.8.8 或 2400:3200::1"
+        />
+        <button type="submit" class="copy-btn lookup-btn">查询</button>
+      </form>
+      <p class="lookup-msg" id="lookup-msg" role="status" aria-live="polite" hidden></p>
+      <dl class="facts lookup-result" id="lookup-result" hidden>
+        <div class="fact" data-lookup="geo">
+          <dt>归属地</dt>
+          <dd></dd>
+        </div>
+        <div class="fact" data-lookup="asn">
+          <dt>ASN / 运营商</dt>
+          <dd></dd>
+        </div>
+      </dl>
+    </section>
+
     <section class="sources" aria-labelledby="sources-title">
       <div class="sources-head">
         <h2 id="sources-title">其他站点看到的 IP</h2>
@@ -568,6 +600,133 @@ import Base from '../layouts/Base.astro';
 
     tryOnce();
   })();
+
+  // --- 查询任意 IP ---
+
+  const lookupForm = document.getElementById('lookup-form') as HTMLFormElement;
+  const lookupInput = document.getElementById(
+    'lookup-input',
+  ) as HTMLInputElement;
+  const lookupMsg = document.getElementById('lookup-msg')!;
+  const lookupResult = document.getElementById('lookup-result')!;
+  let lookupSeq = 0;
+
+  // v4 只认规范的十进制写法（拒绝前导零）；v6 交给 URL 解析器校验并归一化。
+  function parseIp(raw: string): string | null {
+    const s = raw.trim();
+    if (
+      /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(
+        s,
+      )
+    ) {
+      return s;
+    }
+    if (s.includes(':')) {
+      try {
+        return new URL(`http://[${s}]/`).hostname.slice(1, -1);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  async function fetchJson(url: string): Promise<any> {
+    const res = await fetch(url, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    return res.json();
+  }
+
+  type LookupInfo = { geo: string; asn: string };
+
+  const lookupSources: {
+    url: (ip: string) => string;
+    parse: (d: any) => LookupInfo | null;
+  }[] = [
+    {
+      url: (ip) => `https://ipwho.is/${ip}`,
+      parse: (d) => {
+        if (d?.success !== true) return null;
+        return {
+          geo: join(
+            d.country_code && countryName(d.country_code),
+            d.region,
+            d.city,
+          ),
+          asn: join(
+            d.connection?.asn != null ? `AS${d.connection.asn}` : '',
+            d.connection?.isp || d.connection?.org,
+          ),
+        };
+      },
+    },
+    {
+      url: (ip) => `https://ipinfo.io/${ip}/json`,
+      parse: (d) => {
+        if (!d?.ip || d.bogon) return null;
+        const [asn, ...orgParts] = String(d.org ?? '').split(' ');
+        return {
+          geo: join(d.country && countryName(d.country), d.region, d.city),
+          asn: join(asn?.startsWith('AS') ? asn : '', orgParts.join(' ')),
+        };
+      },
+    },
+  ];
+
+  function setLookupMsg(text: string) {
+    lookupMsg.textContent = text;
+    lookupMsg.hidden = !text;
+  }
+
+  lookupForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const seq = ++lookupSeq;
+    lookupResult.hidden = true;
+
+    const ip = parseIp(lookupInput.value);
+    if (!ip) {
+      setLookupMsg('请输入合法的 IPv4 或 IPv6 地址');
+      return;
+    }
+    lookupInput.value = ip;
+    setLookupMsg('查询中…');
+
+    let info: LookupInfo | null = null;
+    let reserved = false;
+    for (const src of lookupSources) {
+      try {
+        const d = await fetchJson(src.url(ip));
+        if (d?.success === false || d?.bogon) reserved = true;
+        info = src.parse(d);
+      } catch {
+        continue;
+      }
+      if (info) break;
+    }
+
+    if (seq !== lookupSeq) return;
+    if (!info) {
+      setLookupMsg(
+        reserved
+          ? '这个地址属于内网或保留地址，没有公开的归属信息。'
+          : '查询失败，稍后再试。',
+      );
+      return;
+    }
+
+    for (const key of ['geo', 'asn'] as const) {
+      const row = lookupResult.querySelector<HTMLElement>(
+        `[data-lookup="${key}"]`,
+      )!;
+      row.hidden = !info[key];
+      row.querySelector('dd')!.textContent = info[key];
+    }
+    setLookupMsg('');
+    lookupResult.hidden = false;
+  });
 </script>
 
 <style>
@@ -822,6 +981,64 @@ import Base from '../layouts/Base.astro';
   .cell-entries :global(.entry.is-empty) :global(.entry-ip),
   .cell-entries :global(.entry.is-pending) :global(.entry-ip) {
     color: var(--c-muted);
+  }
+
+  .lookup {
+    margin-top: var(--s-12);
+  }
+
+  .lookup h2 {
+    font-size: var(--t-xl);
+    margin-bottom: var(--s-2);
+  }
+
+  .lookup-note {
+    color: var(--c-muted);
+    font-size: var(--t-sm);
+    line-height: 1.7;
+    margin: 0 0 var(--s-4);
+  }
+
+  .lookup-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--s-2);
+  }
+
+  .lookup-input {
+    min-width: 0;
+    font-family: var(--ff-mono);
+    font-size: var(--t-base);
+    color: var(--c-ink);
+    background: var(--c-card);
+    border: 1px solid var(--c-rule);
+    border-radius: 2px;
+    padding: var(--s-2) var(--s-3);
+  }
+
+  .lookup-input::placeholder {
+    color: var(--c-muted);
+  }
+
+  .lookup-input:focus-visible {
+    outline: 2px solid var(--c-seal);
+    outline-offset: 2px;
+  }
+
+  .lookup-btn {
+    padding-inline: var(--s-4);
+  }
+
+  .lookup-msg {
+    margin: var(--s-3) 0 0;
+    font-family: var(--ff-mono);
+    font-size: var(--t-sm);
+    color: var(--c-muted);
+  }
+
+  .lookup-result {
+    margin-top: var(--s-4);
+    border-top: 1px solid var(--c-rule);
   }
 
   @media (max-width: 480px) {
