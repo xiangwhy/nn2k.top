@@ -172,6 +172,8 @@ import Base from '../layouts/Base.astro';
     return [...seen].join(' · ');
   }
 
+  const IP_RE = /^[0-9a-fA-F.:]{2,45}$/;
+
   // --- 本机地址（IPv4 / IPv6 两族都尽力展示）---
 
   let mainIp = '';
@@ -211,7 +213,7 @@ import Base from '../layouts/Base.astro';
     let any = false;
     for (const family of ['v4', 'v6'] as const) {
       const row = document.querySelector<HTMLElement>(
-        `[data-family="${family}"]`,
+        `.addr-row[data-family="${family}"]`,
       )!;
       const value = values[family];
       if (!value) {
@@ -241,6 +243,7 @@ import Base from '../layouts/Base.astro';
     .querySelectorAll<HTMLElement>('.addr-row[data-family]')
     .forEach((row) => {
       const btn = row.querySelector<HTMLButtonElement>('.copy-btn')!;
+      let resetTimer = 0;
       const copy = async () => {
         const value = btn.dataset.value;
         if (!value || !navigator.clipboard) return;
@@ -251,7 +254,8 @@ import Base from '../layouts/Base.astro';
         }
         btn.textContent = '已复制';
         btn.classList.add('is-done');
-        setTimeout(() => {
+        clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => {
           btn.textContent = '复制';
           btn.classList.remove('is-done');
         }, 1600);
@@ -310,7 +314,7 @@ import Base from '../layouts/Base.astro';
         })
         .then((text) => {
           const ip = text.trim();
-          if (!ip || ip.includes('\n')) throw new Error('bad ip');
+          if (!IP_RE.test(ip)) throw new Error('bad ip');
           if (!probed[family]) probed[family] = ip;
         })
         .catch(() => {
@@ -330,6 +334,7 @@ import Base from '../layouts/Base.astro';
     国际: { v4: new Map(), v6: new Map() },
   };
   const groupPending: Record<Group, number> = { 国内: 2, 国际: 4 };
+  const groupResponded: Record<Group, number> = { 国内: 0, 国际: 0 };
 
   const sources: Source[] = [
     {
@@ -435,9 +440,11 @@ import Base from '../layouts/Base.astro';
         const ipEl = document.createElement('span');
         ipEl.className = 'entry-ip';
         ipEl.textContent =
-          groupPending[group] === 0
-            ? `没有站点走 ${family === 'v4' ? 'IPv4' : 'IPv6'}`
-            : '读取中…';
+          groupPending[group] > 0
+            ? '读取中…'
+            : groupResponded[group] === 0
+              ? '都没响应'
+              : `没有站点走 ${family === 'v4' ? 'IPv4' : 'IPv6'}`;
         entry.append(ipEl);
         box.append(entry);
         continue;
@@ -464,11 +471,16 @@ import Base from '../layouts/Base.astro';
   }
 
   function recordResult(group: Group, name: string, ip: string, detail: string) {
+    if (!IP_RE.test(ip)) {
+      recordFailure(group);
+      return;
+    }
     const family: Family = ip.includes(':') ? 'v6' : 'v4';
     const bucket = results[group][family];
     const metas = bucket.get(ip) ?? [];
     metas.push({ name, detail });
     bucket.set(ip, metas);
+    groupResponded[group] += 1;
 
     noteSourceIp(ip);
     responded += 1;
@@ -521,7 +533,7 @@ import Base from '../layouts/Base.astro';
       if (e.source !== frame.contentWindow) return;
       const d = e.data?.pconline;
       if (!d || typeof d.ip !== 'string') return;
-      if (!/^[0-9a-fA-F.:]{2,45}$/.test(d.ip)) return;
+      if (!IP_RE.test(d.ip)) return;
       finish({
         ip: d.ip,
         detail: typeof d.addr === 'string' ? d.addr : '',
