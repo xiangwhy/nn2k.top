@@ -15,12 +15,12 @@ import Base from '../layouts/Base.astro';
       </div>
       <div class="addr-row" data-family="v4" hidden>
         <span class="family">IPv4</span>
-        <span class="addr-value" data-addr="v4"></span>
+        <span class="addr-value" data-addr="v4" title="点击复制"></span>
         <button type="button" class="copy-btn" hidden>复制</button>
       </div>
       <div class="addr-row" data-family="v6" hidden>
         <span class="family">IPv6</span>
-        <span class="addr-value" data-addr="v6"></span>
+        <span class="addr-value" data-addr="v6" title="点击复制"></span>
         <button type="button" class="copy-btn" hidden>复制</button>
       </div>
     </div>
@@ -163,6 +163,16 @@ import Base from '../layouts/Base.astro';
     renderAddrs();
   }
 
+  // IPv6 breaks at group boundaries (<wbr>), not mid-group.
+  function setAddr(el: HTMLElement, value: string) {
+    el.textContent = '';
+    const parts = value.split(':');
+    parts.forEach((part, i) => {
+      el.append(part);
+      if (i < parts.length - 1) el.append(':', document.createElement('wbr'));
+    });
+  }
+
   function renderAddrs() {
     const values: Record<'v4' | 'v6', string | undefined> = {
       v4:
@@ -187,7 +197,7 @@ import Base from '../layouts/Base.astro';
       }
       any = true;
       row.hidden = false;
-      row.querySelector<HTMLElement>('.addr-value')!.textContent = value;
+      setAddr(row.querySelector<HTMLElement>('.addr-value')!, value);
       const btn = row.querySelector<HTMLButtonElement>('.copy-btn')!;
       btn.hidden = false;
       btn.dataset.value = value;
@@ -204,23 +214,28 @@ import Base from '../layouts/Base.astro';
     renderAddrs();
   }
 
-  document.querySelectorAll<HTMLButtonElement>('.copy-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const value = btn.dataset.value;
-      if (!value || !navigator.clipboard) return;
-      try {
-        await navigator.clipboard.writeText(value);
-      } catch {
-        return;
-      }
-      btn.textContent = '已复制';
-      btn.classList.add('is-done');
-      setTimeout(() => {
-        btn.textContent = '复制';
-        btn.classList.remove('is-done');
-      }, 1600);
+  document
+    .querySelectorAll<HTMLElement>('.addr-row[data-family]')
+    .forEach((row) => {
+      const btn = row.querySelector<HTMLButtonElement>('.copy-btn')!;
+      const copy = async () => {
+        const value = btn.dataset.value;
+        if (!value || !navigator.clipboard) return;
+        try {
+          await navigator.clipboard.writeText(value);
+        } catch {
+          return;
+        }
+        btn.textContent = '已复制';
+        btn.classList.add('is-done');
+        setTimeout(() => {
+          btn.textContent = '复制';
+          btn.classList.remove('is-done');
+        }, 1600);
+      };
+      btn.addEventListener('click', copy);
+      row.querySelector('.addr-value')!.addEventListener('click', copy);
     });
-  });
 
   fetch('/api/ip', { cache: 'no-store' })
     .then((res) => {
@@ -458,10 +473,10 @@ import Base from '../layouts/Base.astro';
   }
 
   .addr-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--s-2) var(--s-3);
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: baseline;
+    column-gap: var(--s-3);
     padding-block: var(--s-3);
   }
 
@@ -469,18 +484,30 @@ import Base from '../layouts/Base.astro';
     display: none;
   }
 
+  #addr-pending .addr-value {
+    grid-column: 1 / -1;
+  }
+
   .addr-row:not([hidden]) ~ .addr-row:not([hidden]) {
     border-top: 1px solid var(--c-rule);
   }
 
   .addr-value {
-    flex: 1 1 auto;
-    min-width: 0;
     font-family: var(--ff-mono);
     font-size: clamp(var(--t-lg), 3.5vw, var(--t-xl));
     font-weight: 500;
     letter-spacing: -0.01em;
     overflow-wrap: anywhere;
+  }
+
+  .addr-row[data-family] .addr-value {
+    cursor: copy;
+  }
+
+  /* IPv6 is twice as long — a step down keeps 36 chars on one line on desktop. */
+  [data-family="v6"] .addr-value {
+    font-size: clamp(var(--t-base), 2.8vw, var(--t-lg));
+    letter-spacing: 0;
   }
 
   .addr-value.is-pending {
