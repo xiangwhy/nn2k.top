@@ -89,17 +89,31 @@ import Base from '../layouts/Base.astro';
     parse: (text: string) => { ip: string; detail: string } | null;
   };
 
-  // Non-2xx responses (ipip.net's flaky 400s) are retried; network errors are not.
+  // ipip.net's flaky 400s: as an HTTP status → retry; without ACAO the browser
+  // turns it into a thrown TypeError → retry that too. A timeout means the host
+  // is unreachable, so don't spend another timeout on it.
   async function fetchText(url: string, tries = 1): Promise<string> {
-    for (let attempt = 1; ; attempt++) {
-      const res = await fetch(url, {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(8000),
-      });
-      if (res.ok) return res.text();
-      if (attempt >= tries) throw new Error(String(res.status));
-      await new Promise((r) => setTimeout(r, 600));
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= tries; attempt++) {
+      try {
+        const res = await fetch(url, {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.ok) return await res.text();
+        lastError = new Error(String(res.status));
+      } catch (err) {
+        lastError = err;
+        if (
+          err instanceof DOMException &&
+          (err.name === 'TimeoutError' || err.name === 'AbortError')
+        ) {
+          break;
+        }
+      }
+      if (attempt < tries) await new Promise((r) => setTimeout(r, 600));
     }
+    throw lastError;
   }
 
   const statusEl = document.getElementById('status')!;
