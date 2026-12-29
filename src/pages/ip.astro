@@ -626,6 +626,7 @@ const PING_SITES = [
         });
       })
       .then((parsed) => {
+        if (!IP_RE.test(parsed.ip)) throw new Error('bad ip');
         recordResult(source.group, source.name, parsed.ip, parsed.detail);
       })
       .catch(() => {
