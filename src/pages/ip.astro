@@ -57,7 +57,7 @@ import Base from '../layouts/Base.astro';
         ></span>
       </div>
       <p class="source-note">
-        下面这些站点以及顶部的 IPv4 / IPv6 探测（icanhazip.com）都由你的浏览器直接访问。不同站点看到不同 IP，多半是走了分流。
+        下面这些站点以及顶部的 IPv4 / IPv6 探测（icanhazip.com、ident.me）都由你的浏览器直接访问。不同站点看到不同 IP，多半是走了分流。
       </p>
       <ul class="source-list" id="source-list"></ul>
     </section>
@@ -125,12 +125,26 @@ import Base from '../layouts/Base.astro';
 
   let mainIp = '';
   const probed: { v4?: string; v6?: string } = {};
-  let pending = 3;
+  const sourced: { v4?: string; v6?: string } = {};
+  let pending = 5;
+
+  // 探测端点被拦时，多站点结果里出现过的地址也能兜底。
+  function noteSourceIp(ip: string) {
+    const family = ip.includes(':') ? 'v6' : 'v4';
+    if (!sourced[family]) sourced[family] = ip;
+    renderAddrs();
+  }
 
   function renderAddrs() {
     const values: Record<'v4' | 'v6', string | undefined> = {
-      v4: mainIp && !mainIp.includes(':') ? mainIp : probed.v4,
-      v6: mainIp && mainIp.includes(':') ? mainIp : probed.v6,
+      v4:
+        mainIp && !mainIp.includes(':')
+          ? mainIp
+          : (probed.v4 ?? sourced.v4),
+      v6:
+        mainIp && mainIp.includes(':')
+          ? mainIp
+          : (probed.v6 ?? sourced.v6),
     };
 
     let any = false;
@@ -216,24 +230,28 @@ import Base from '../layouts/Base.astro';
     })
     .finally(settle);
 
-  for (const [family, url] of [
-    ['v4', 'https://ipv4.icanhazip.com/'],
-    ['v6', 'https://ipv6.icanhazip.com/'],
-  ] as const) {
-    fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
-      .then((res) => {
-        if (!res.ok) throw new Error(String(res.status));
-        return res.text();
-      })
-      .then((text) => {
-        const ip = text.trim();
-        if (!ip) throw new Error('empty');
-        probed[family] = ip;
-      })
-      .catch(() => {
-        // 这一族没有连通性，或探测站点被拦 — 不显示该行即可
-      })
-      .finally(settle);
+  const PROBE_URLS: Record<'v4' | 'v6', string[]> = {
+    v4: ['https://ipv4.icanhazip.com/', 'https://v4.ident.me/'],
+    v6: ['https://ipv6.icanhazip.com/', 'https://v6.ident.me/'],
+  };
+
+  for (const family of ['v4', 'v6'] as const) {
+    for (const url of PROBE_URLS[family]) {
+      fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(6000) })
+        .then((res) => {
+          if (!res.ok) throw new Error(String(res.status));
+          return res.text();
+        })
+        .then((text) => {
+          const ip = text.trim();
+          if (!ip || ip.includes('\n')) throw new Error('bad ip');
+          if (!probed[family]) probed[family] = ip;
+        })
+        .catch(() => {
+          // 这一族没有连通性，或探测站点被拦 — 不显示该行即可
+        })
+        .finally(settle);
+    }
   }
 
   // --- 多站点对照 ---
@@ -263,16 +281,13 @@ import Base from '../layouts/Base.astro';
       },
     },
     {
-      name: 'ip.sb',
+      name: 'ipapi.is',
       kind: '国际',
-      url: 'https://api.ip.sb/geoip',
+      url: 'https://api.ipapi.is/',
       parse: (text) => {
         const d = JSON.parse(text);
         return d.ip
-          ? {
-              ip: d.ip,
-              detail: join(d.country, d.city, d.asn_organization || d.isp),
-            }
+          ? { ip: d.ip, detail: join(d.country, d.city, d.asn) }
           : null;
       },
     },
@@ -369,6 +384,7 @@ import Base from '../layouts/Base.astro';
         if (!parsed?.ip) throw new Error('unparsable');
 
         addrEl.textContent = parsed.ip;
+        noteSourceIp(parsed.ip);
         const fam = document.createElement('span');
         fam.className = 'src-family';
         fam.textContent = parsed.ip.includes(':') ? 'IPv6' : 'IPv4';
