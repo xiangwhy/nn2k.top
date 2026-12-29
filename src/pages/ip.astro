@@ -40,10 +40,6 @@ import Base from '../layouts/Base.astro';
         <dt>Cloudflare 节点</dt>
         <dd></dd>
       </div>
-      <div class="fact" data-field="conn">
-        <dt>连接</dt>
-        <dd></dd>
-      </div>
     </dl>
 
     <section class="sources" aria-labelledby="sources-title">
@@ -97,8 +93,6 @@ import Base from '../layouts/Base.astro';
     region?: string;
     city?: string;
     colo?: string;
-    http?: string;
-    tls?: string;
   };
 
   type Group = '国内' | '国际';
@@ -290,7 +284,6 @@ import Base from '../layouts/Base.astro';
           .join(' · '),
       );
       setFact('colo', data.colo ?? '');
-      setFact('conn', [data.http, data.tls].filter(Boolean).join(' · '));
 
       statusEl.hidden = true;
       factsEl.hidden = false;
