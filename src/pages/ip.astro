@@ -1,0 +1,651 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="本机 IP" description="看看你这次访问是从哪里来的。">
+  <section class="container ip-page">
+    <header class="ip-head">
+      <h1>本机 IP</h1>
+      <p class="blurb">这是你这次访问 nn2k.top 时，Cloudflare 看到的连接信息。</p>
+    </header>
+
+    <div class="ip-hero" id="ip-hero">
+      <div class="addr-row" id="addr-pending">
+        <span class="addr-value is-pending">…</span>
+      </div>
+      <div class="addr-row" data-family="v4" hidden>
+        <span class="family">IPv4</span>
+        <span class="addr-value" data-addr="v4"></span>
+        <button type="button" class="copy-btn" hidden>复制</button>
+      </div>
+      <div class="addr-row" data-family="v6" hidden>
+        <span class="family">IPv6</span>
+        <span class="addr-value" data-addr="v6"></span>
+        <button type="button" class="copy-btn" hidden>复制</button>
+      </div>
+    </div>
+
+    <p class="status" id="status" role="status" aria-live="polite">正在读取…</p>
+
+    <dl class="facts" id="facts" hidden>
+      <div class="fact" data-field="geo">
+        <dt>归属地</dt>
+        <dd></dd>
+      </div>
+      <div class="fact" data-field="asn">
+        <dt>ASN / 运营商</dt>
+        <dd></dd>
+      </div>
+      <div class="fact" data-field="colo">
+        <dt>Cloudflare 节点</dt>
+        <dd></dd>
+      </div>
+      <div class="fact" data-field="conn">
+        <dt>连接</dt>
+        <dd></dd>
+      </div>
+    </dl>
+
+    <section class="sources" aria-labelledby="sources-title">
+      <div class="sources-head">
+        <h2 id="sources-title">其他站点看到的 IP</h2>
+        <span
+          class="source-summary"
+          id="source-summary"
+          role="status"
+          aria-live="polite"
+        ></span>
+      </div>
+      <p class="source-note">
+        下面这些站点以及顶部的 IPv4 / IPv6 探测（icanhazip.com）都由你的浏览器直接访问。不同站点看到不同 IP，多半是走了分流。
+      </p>
+      <ul class="source-list" id="source-list"></ul>
+    </section>
+
+    <noscript>
+      <p class="status is-visible">这个页面需要开启 JavaScript 才能读取你的 IP。</p>
+    </noscript>
+  </section>
+</Base>
+
+<script>
+  type IpData = {
+    ip?: string;
+    asn?: number;
+    org?: string;
+    country?: string;
+    region?: string;
+    city?: string;
+    colo?: string;
+    http?: string;
+    tls?: string;
+  };
+
+  type Source = {
+    name: string;
+    kind: '国内' | '国际';
+    url: string;
+    parse: (text: string) => { ip: string; detail: string } | null;
+  };
+
+  const statusEl = document.getElementById('status')!;
+  const factsEl = document.getElementById('facts')!;
+  const pendingRow = document.getElementById('addr-pending')!;
+
+  function showStatus(text: string) {
+    statusEl.textContent = text;
+    statusEl.hidden = false;
+    statusEl.classList.add('is-visible');
+  }
+
+  function setFact(field: string, text: string) {
+    const row = document.querySelector<HTMLElement>(`[data-field="${field}"]`);
+    if (!row) return;
+    row.hidden = !text;
+    row.querySelector('dd')!.textContent = text;
+  }
+
+  function countryName(code: string) {
+    try {
+      return new Intl.DisplayNames(['zh-CN'], { type: 'region' }).of(code) ?? code;
+    } catch {
+      return code;
+    }
+  }
+
+  function join(...parts: unknown[]) {
+    const seen = new Set<string>();
+    for (const part of parts) {
+      if (typeof part === 'string' && part.trim()) seen.add(part.trim());
+    }
+    return [...seen].join(' · ');
+  }
+
+  // --- 本机地址（IPv4 / IPv6 两族都尽力展示）---
+
+  let mainIp = '';
+  const probed: { v4?: string; v6?: string } = {};
+  let pending = 3;
+
+  function renderAddrs() {
+    const values: Record<'v4' | 'v6', string | undefined> = {
+      v4: mainIp && !mainIp.includes(':') ? mainIp : probed.v4,
+      v6: mainIp && mainIp.includes(':') ? mainIp : probed.v6,
+    };
+
+    let any = false;
+    for (const family of ['v4', 'v6'] as const) {
+      const row = document.querySelector<HTMLElement>(
+        `[data-family="${family}"]`,
+      )!;
+      const value = values[family];
+      if (!value) {
+        row.hidden = true;
+        continue;
+      }
+      any = true;
+      row.hidden = false;
+      row.querySelector<HTMLElement>('.addr-value')!.textContent = value;
+      const btn = row.querySelector<HTMLButtonElement>('.copy-btn')!;
+      btn.hidden = false;
+      btn.dataset.value = value;
+    }
+
+    pendingRow.hidden = any;
+    if (!any && pending === 0) {
+      pendingRow.querySelector('.addr-value')!.textContent = '—';
+    }
+  }
+
+  function settle() {
+    pending -= 1;
+    renderAddrs();
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('.copy-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const value = btn.dataset.value;
+      if (!value || !navigator.clipboard) return;
+      try {
+        await navigator.clipboard.writeText(value);
+      } catch {
+        return;
+      }
+      btn.textContent = '已复制';
+      btn.classList.add('is-done');
+      setTimeout(() => {
+        btn.textContent = '复制';
+        btn.classList.remove('is-done');
+      }, 1600);
+    });
+  });
+
+  fetch('/api/ip', { cache: 'no-store' })
+    .then((res) => {
+      if (!res.ok) throw new Error(String(res.status));
+      return res.json() as Promise<IpData>;
+    })
+    .then((data) => {
+      if (!data.ip) {
+        showStatus('本页连接信息没读到。本地预览没有 Cloudflare 请求头，属正常。');
+        return;
+      }
+
+      mainIp = data.ip;
+
+      setFact(
+        'geo',
+        [data.country && countryName(data.country), data.region, data.city]
+          .filter(Boolean)
+          .join(' · '),
+      );
+      setFact(
+        'asn',
+        [data.asn != null ? `AS${data.asn}` : '', data.org]
+          .filter(Boolean)
+          .join(' · '),
+      );
+      setFact('colo', data.colo ?? '');
+      setFact('conn', [data.http, data.tls].filter(Boolean).join(' · '));
+
+      statusEl.hidden = true;
+      factsEl.hidden = false;
+    })
+    .catch(() => {
+      showStatus('连接信息读取失败，刷新页面再试一次。');
+    })
+    .finally(settle);
+
+  for (const [family, url] of [
+    ['v4', 'https://ipv4.icanhazip.com/'],
+    ['v6', 'https://ipv6.icanhazip.com/'],
+  ] as const) {
+    fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+      .then((res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        return res.text();
+      })
+      .then((text) => {
+        const ip = text.trim();
+        if (!ip) throw new Error('empty');
+        probed[family] = ip;
+      })
+      .catch(() => {
+        // 这一族没有连通性，或探测站点被拦 — 不显示该行即可
+      })
+      .finally(settle);
+  }
+
+  // --- 多站点对照 ---
+
+  const sources: Source[] = [
+    {
+      name: 'ipip.net',
+      kind: '国内',
+      url: 'https://myip.ipip.net/',
+      parse: (text) => {
+        const m = text.match(
+          /当前\s*IP[：:]\s*(\S+)\s*来自于[：:]\s*([\s\S]+)/,
+        );
+        if (!m) return null;
+        return { ip: m[1], detail: m[2].replace(/\s+/g, ' ').trim() };
+      },
+    },
+    {
+      name: 'IPinfo.io',
+      kind: '国际',
+      url: 'https://ipinfo.io/json',
+      parse: (text) => {
+        const d = JSON.parse(text);
+        return d.ip
+          ? { ip: d.ip, detail: join(d.city, d.region, d.country, d.org) }
+          : null;
+      },
+    },
+    {
+      name: 'ip.sb',
+      kind: '国际',
+      url: 'https://api.ip.sb/geoip',
+      parse: (text) => {
+        const d = JSON.parse(text);
+        return d.ip
+          ? {
+              ip: d.ip,
+              detail: join(d.country, d.city, d.asn_organization || d.isp),
+            }
+          : null;
+      },
+    },
+    {
+      name: 'ipwho.is',
+      kind: '国际',
+      url: 'https://ipwho.is/',
+      parse: (text) => {
+        const d = JSON.parse(text);
+        return d.success && d.ip
+          ? {
+              ip: d.ip,
+              detail: join(
+                d.country,
+                d.region,
+                d.city,
+                d.connection?.isp || d.connection?.org,
+              ),
+            }
+          : null;
+      },
+    },
+    {
+      name: 'Cloudflare',
+      kind: '国际',
+      url: 'https://www.cloudflare.com/cdn-cgi/trace',
+      parse: (text) => {
+        const trace: Record<string, string> = {};
+        for (const line of text.split('\n')) {
+          const i = line.indexOf('=');
+          if (i > 0) trace[line.slice(0, i)] = line.slice(i + 1);
+        }
+        return trace.ip
+          ? {
+              ip: trace.ip,
+              detail: join(trace.loc, trace.colo && `节点 ${trace.colo}`),
+            }
+          : null;
+      },
+    },
+  ];
+
+  const sourceList = document.getElementById('source-list')!;
+  const summaryEl = document.getElementById('source-summary')!;
+
+  let done = 0;
+  let responded = 0;
+  const seenIps = new Set<string>();
+
+  function updateSummary() {
+    if (responded === 0) {
+      summaryEl.textContent =
+        done === sources.length ? '都没响应' : '';
+      return;
+    }
+    summaryEl.textContent = `已响应 ${responded}/${sources.length} · ${seenIps.size} 个不同 IP`;
+  }
+
+  for (const source of sources) {
+    const li = document.createElement('li');
+    li.className = 'source-row';
+
+    const nameBox = document.createElement('div');
+    nameBox.className = 'source-name';
+    const site = document.createElement('span');
+    site.className = 'source-site';
+    site.textContent = source.name;
+    const kind = document.createElement('span');
+    kind.className = 'tag';
+    kind.textContent = source.kind;
+    nameBox.append(site, kind);
+
+    const result = document.createElement('div');
+    const ipEl = document.createElement('div');
+    ipEl.className = 'source-ip';
+    const addrEl = document.createElement('span');
+    addrEl.className = 'source-addr';
+    addrEl.textContent = '读取中…';
+    ipEl.append(addrEl);
+    const detailEl = document.createElement('span');
+    detailEl.className = 'source-detail';
+    result.append(ipEl, detailEl);
+
+    li.append(nameBox, result);
+    sourceList.append(li);
+
+    fetch(source.url, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+      .then((res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        return res.text();
+      })
+      .then((text) => {
+        const parsed = source.parse(text);
+        if (!parsed?.ip) throw new Error('unparsable');
+
+        addrEl.textContent = parsed.ip;
+        const fam = document.createElement('span');
+        fam.className = 'src-family';
+        fam.textContent = parsed.ip.includes(':') ? 'IPv6' : 'IPv4';
+        ipEl.append(fam);
+        detailEl.textContent = parsed.detail;
+
+        responded += 1;
+        seenIps.add(parsed.ip);
+        done += 1;
+        updateSummary();
+      })
+      .catch(() => {
+        li.classList.add('is-failed');
+        addrEl.textContent = '无响应';
+        detailEl.textContent = '超时或被站点拦截';
+        done += 1;
+        updateSummary();
+      });
+  }
+</script>
+
+<style>
+  .ip-page {
+    padding-block: var(--s-12) var(--s-16);
+    max-width: var(--w-prose);
+  }
+
+  .ip-head {
+    margin-bottom: var(--s-8);
+  }
+
+  .ip-head h1 {
+    font-size: clamp(var(--t-3xl), 6vw, var(--t-4xl));
+    margin-bottom: var(--s-4);
+  }
+
+  .blurb {
+    color: var(--c-muted);
+    line-height: 1.7;
+    margin: 0;
+  }
+
+  .ip-hero {
+    border-top: 1px solid var(--c-rule);
+    border-bottom: 1px solid var(--c-rule);
+  }
+
+  .addr-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2) var(--s-3);
+    padding-block: var(--s-3);
+  }
+
+  .addr-row[hidden] {
+    display: none;
+  }
+
+  .addr-row:not([hidden]) ~ .addr-row:not([hidden]) {
+    border-top: 1px solid var(--c-rule);
+  }
+
+  .addr-value {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: var(--ff-mono);
+    font-size: clamp(var(--t-lg), 3.5vw, var(--t-xl));
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    overflow-wrap: anywhere;
+  }
+
+  .addr-value.is-pending {
+    color: var(--c-muted);
+    font-weight: 400;
+  }
+
+  .family {
+    font-family: var(--ff-mono);
+    font-size: var(--t-xs);
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    color: var(--c-seal);
+    border: 1px solid var(--c-seal);
+    padding: 0.05rem 0.3rem;
+    border-radius: 2px;
+  }
+
+  .copy-btn {
+    flex: none;
+    font-family: var(--ff-mono);
+    font-size: var(--t-xs);
+    color: var(--c-muted);
+    background: transparent;
+    border: 1px solid var(--c-rule);
+    border-radius: 2px;
+    padding: var(--s-1) var(--s-3);
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .copy-btn:hover,
+  .copy-btn.is-done {
+    color: var(--c-seal);
+    border-color: var(--c-seal);
+  }
+
+  .copy-btn:focus-visible {
+    outline: 2px solid var(--c-seal);
+    outline-offset: 3px;
+  }
+
+  /* Screen-reader live region; .is-visible makes error text readable on screen. */
+  .status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .status.is-visible {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: var(--s-4) 0 0;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+    font-family: var(--ff-mono);
+    font-size: var(--t-sm);
+    color: var(--c-muted);
+  }
+
+  .facts {
+    margin: 0;
+  }
+
+  .fact {
+    display: grid;
+    grid-template-columns: 9rem 1fr;
+    gap: var(--s-4);
+    padding-block: var(--s-3);
+    border-bottom: 1px solid var(--c-rule);
+  }
+
+  /* grid overrides the UA [hidden] rule without this */
+  .fact[hidden] {
+    display: none;
+  }
+
+  .fact dt {
+    font-family: var(--ff-mono);
+    font-size: var(--t-xs);
+    color: var(--c-muted);
+    letter-spacing: 0.04em;
+    padding-top: 0.15em;
+  }
+
+  .fact dd {
+    margin: 0;
+    font-family: var(--ff-mono);
+    font-size: var(--t-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .sources {
+    margin-top: var(--s-12);
+  }
+
+  .sources-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--s-1) var(--s-4);
+    margin-bottom: var(--s-2);
+  }
+
+  .sources-head h2 {
+    font-size: var(--t-xl);
+  }
+
+  .source-summary {
+    font-family: var(--ff-mono);
+    font-size: var(--t-xs);
+    color: var(--c-muted);
+  }
+
+  .source-note {
+    color: var(--c-muted);
+    font-size: var(--t-sm);
+    line-height: 1.7;
+    margin: 0 0 var(--s-4);
+  }
+
+  .source-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  /* Source rows are built in JS, so they miss Astro's scoped-style attribute. */
+  .source-list :global(.source-row) {
+    display: grid;
+    grid-template-columns: 9rem 1fr;
+    gap: var(--s-1) var(--s-4);
+    padding-block: var(--s-3);
+    border-bottom: 1px solid var(--c-rule);
+  }
+
+  .source-list :global(.source-name) {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--s-1);
+  }
+
+  .source-list :global(.source-site) {
+    font-family: var(--ff-mono);
+    font-size: var(--t-sm);
+  }
+
+  .source-list :global(.source-ip) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--s-2);
+    font-family: var(--ff-mono);
+    font-size: var(--t-sm);
+  }
+
+  .source-list :global(.source-addr) {
+    overflow-wrap: anywhere;
+  }
+
+  .source-list :global(.src-family) {
+    font-family: var(--ff-mono);
+    font-size: var(--t-xs);
+    color: var(--c-muted);
+    border: 1px solid var(--c-rule);
+    border-radius: 2px;
+    padding: 0 0.25rem;
+    letter-spacing: 0.04em;
+  }
+
+  .source-list :global(.source-detail) {
+    display: block;
+    font-family: var(--ff-mono);
+    font-size: var(--t-xs);
+    color: var(--c-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .source-list :global(.source-row.is-failed) :global(.source-addr) {
+    color: var(--c-muted);
+  }
+
+  @media (max-width: 480px) {
+    .fact {
+      grid-template-columns: 1fr;
+      gap: var(--s-1);
+    }
+
+    .source-list :global(.source-row) {
+      grid-template-columns: 1fr;
+    }
+
+    .source-list :global(.source-name) {
+      flex-direction: row;
+      align-items: baseline;
+      gap: var(--s-2);
+    }
+  }
+</style>
