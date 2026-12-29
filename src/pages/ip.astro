@@ -36,6 +36,7 @@ const PING_SITES = [
         <button type="button" class="copy-btn" hidden>复制</button>
       </div>
     </div>
+    <p class="addr-history" id="addr-history" hidden></p>
 
     <p class="status" id="status" role="status" aria-live="polite">正在读取…</p>
 
@@ -57,7 +58,7 @@ const PING_SITES = [
     <section class="lookup" aria-labelledby="lookup-title">
       <h2 id="lookup-title">查询任意 IP</h2>
       <p class="lookup-note">
-        输入任意 IPv4 或 IPv6 地址，查看归属地和运营商。查询由浏览器直接发往第三方接口。
+        输入任意 IPv4、IPv6 地址或域名（域名经 Cloudflare DoH 解析），查看归属地和运营商。查询由浏览器直接发往第三方接口。
       </p>
       <form class="lookup-form" id="lookup-form">
         <input
@@ -65,12 +66,12 @@ const PING_SITES = [
           id="lookup-input"
           name="q"
           type="text"
-          aria-label="IP 地址"
+          aria-label="IP 或域名"
           autocomplete="off"
           autocapitalize="off"
           spellcheck="false"
           enterkeyhint="go"
-          placeholder="输入 IPv4 或 IPv6 地址"
+          placeholder="输入 IPv4、IPv6 或域名"
         />
         <button type="submit" class="lookup-btn">查询</button>
       </form>
@@ -232,6 +233,7 @@ const PING_SITES = [
   const statusEl = document.getElementById('status')!;
   const factsEl = document.getElementById('facts')!;
   const pendingRow = document.getElementById('addr-pending')!;
+  const historyEl = document.getElementById('addr-history')!;
 
   function showStatus(text: string) {
     statusEl.textContent = text;
@@ -271,6 +273,16 @@ const PING_SITES = [
   const sourced: { v4?: string; v6?: string } = {};
   let pending = 5;
 
+  const HISTORY_KEY = 'nn2k.ip.last';
+  type LastSeen = { v4?: string; v6?: string; at?: number };
+  let prevSeen: LastSeen | null = null;
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (raw) prevSeen = JSON.parse(raw);
+  } catch {
+    prevSeen = null;
+  }
+
   // 探测端点被拦时，多站点结果里出现过的地址也能兜底。
   function noteSourceIp(ip: string) {
     const family = ip.includes(':') ? 'v6' : 'v4';
@@ -286,6 +298,52 @@ const PING_SITES = [
       el.append(part);
       if (i < parts.length - 1) el.append(':', document.createElement('wbr'));
     });
+  }
+
+  function formatHistoryTime(ts: number) {
+    const d = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function renderHistory(
+    values: Record<'v4' | 'v6', string | undefined>,
+    any: boolean,
+  ) {
+    historyEl.replaceChildren();
+    const prev =
+      prevSeen && typeof prevSeen === 'object' ? prevSeen : null;
+    const entries: { family: 'v4' | 'v6'; old: string }[] = [];
+    if (prev) {
+      for (const family of ['v4', 'v6'] as const) {
+        const old = prev[family];
+        if (typeof old === 'string' && old.trim()) entries.push({ family, old });
+      }
+    }
+    if (!prev || !any || entries.length === 0) {
+      historyEl.hidden = true;
+      return;
+    }
+
+    const when =
+      typeof prev.at === 'number' && Number.isFinite(prev.at)
+        ? ` ${formatHistoryTime(prev.at)}`
+        : '';
+    historyEl.append(`上次访问${when}：`);
+    entries.forEach(({ family, old }, i) => {
+      if (i > 0) historyEl.append(' · ');
+      historyEl.append(`${family === 'v4' ? 'IPv4' : 'IPv6'} ${old}`);
+      const cur = values[family];
+      if (!cur) {
+        historyEl.append('（本次未检测到）');
+      } else if ((parseIp(cur) ?? cur) !== (parseIp(old) ?? old)) {
+        const tag = document.createElement('span');
+        tag.className = 'is-changed';
+        tag.textContent = '（已变化）';
+        historyEl.append(tag);
+      }
+    });
+    historyEl.hidden = false;
   }
 
   function renderAddrs() {
@@ -305,22 +363,44 @@ const PING_SITES = [
       const row = document.querySelector<HTMLElement>(
         `.addr-row[data-family="${family}"]`,
       )!;
+      const el = row.querySelector<HTMLElement>('.addr-value')!;
+      const btn = row.querySelector<HTMLButtonElement>('.copy-btn')!;
       const value = values[family];
-      if (!value) {
+      if (!value && pending > 0) {
         row.hidden = true;
         continue;
       }
-      any = true;
       row.hidden = false;
-      setAddr(row.querySelector<HTMLElement>('.addr-value')!, value);
-      const btn = row.querySelector<HTMLButtonElement>('.copy-btn')!;
-      btn.hidden = false;
-      btn.dataset.value = value;
+      if (value) {
+        any = true;
+        el.classList.remove('is-missing', 'is-pending');
+        setAddr(el, value);
+        el.title = '点击复制';
+        btn.hidden = false;
+        btn.dataset.value = value;
+      } else {
+        el.classList.add('is-missing', 'is-pending');
+        el.textContent = `未检测到 ${family === 'v4' ? 'IPv4' : 'IPv6'} 连通性`;
+        el.removeAttribute('title');
+        btn.hidden = true;
+        delete btn.dataset.value;
+      }
     }
 
-    pendingRow.hidden = any;
-    if (!any && pending === 0) {
-      pendingRow.querySelector('.addr-value')!.textContent = '—';
+    pendingRow.hidden = any || pending === 0;
+
+    if (pending === 0) {
+      if (any) {
+        const snapshot: LastSeen = { at: Date.now() };
+        if (values.v4) snapshot.v4 = values.v4;
+        if (values.v6) snapshot.v6 = values.v6;
+        try {
+          localStorage.setItem(HISTORY_KEY, JSON.stringify(snapshot));
+        } catch {
+          // 隐私模式等存不了就算了
+        }
+      }
+      renderHistory(values, any);
     }
   }
 
@@ -747,13 +827,63 @@ const PING_SITES = [
     return null;
   }
 
-  async function fetchJson(url: string): Promise<any> {
+  // 域名：至少两段，最后一段是字母 TLD 或 punycode；各段 1–63 字符、不以连字符开头结尾。
+  function parseDomain(raw: string): string | null {
+    const s = raw.trim().toLowerCase().replace(/\.$/, '');
+    if (!s || s.length > 253) return null;
+    const labels = s.split('.');
+    if (labels.length < 2) return null;
+    for (const label of labels) {
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) return null;
+    }
+    if (!/^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(labels[labels.length - 1])) {
+      return null;
+    }
+    return s;
+  }
+
+  async function fetchJson(
+    url: string,
+    headers?: Record<string, string>,
+  ): Promise<any> {
     const res = await fetch(url, {
       cache: 'no-store',
+      headers,
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) throw new Error(String(res.status));
     return res.json();
+  }
+
+  const DOH_URL = 'https://cloudflare-dns.com/dns-query';
+
+  async function resolveDomain(
+    domain: string,
+  ): Promise<{ ip: string } | { error: 'none' | 'fail' }> {
+    const query = async (type: 'A' | 'AAAA') => {
+      const d = await fetchJson(
+        `${DOH_URL}?name=${encodeURIComponent(domain)}&type=${type}`,
+        { Accept: 'application/dns-json' },
+      );
+      const answers = Array.isArray(d?.Answer) ? d.Answer : [];
+      return answers
+        .filter(
+          (a: any) =>
+            a?.type === (type === 'A' ? 1 : 28) &&
+            typeof a.data === 'string',
+        )
+        .map((a: any) => parseIp(a.data))
+        .filter((ip: string | null): ip is string => ip !== null);
+    };
+    const [a, aaaa] = await Promise.allSettled([query('A'), query('AAAA')]);
+    const v4 = a.status === 'fulfilled' ? a.value : [];
+    const v6 = aaaa.status === 'fulfilled' ? aaaa.value : [];
+    const ip = v4[0] ?? v6[0];
+    if (ip) return { ip };
+    if (a.status === 'rejected' || aaaa.status === 'rejected') {
+      return { error: 'fail' };
+    }
+    return { error: 'none' };
   }
 
   type LookupInfo = { geo: string; asn: string };
@@ -805,19 +935,43 @@ const PING_SITES = [
     lookupInput.removeAttribute('aria-invalid');
   });
 
-  lookupForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  async function runLookup(raw: string) {
     const seq = ++lookupSeq;
     lookupResult.hidden = true;
 
-    const ip = parseIp(lookupInput.value);
-    if (!ip) {
+    let query = parseIp(raw);
+    let kind: 'ip' | 'domain' = 'ip';
+    if (!query) {
+      query = parseDomain(raw);
+      kind = 'domain';
+    }
+    if (!query) {
       lookupInput.setAttribute('aria-invalid', 'true');
-      setLookupMsg('请输入合法的 IPv4 或 IPv6 地址', true);
+      setLookupMsg('请输入合法的 IPv4、IPv6 地址或域名', true);
       return;
     }
-    lookupInput.value = ip;
+    lookupInput.value = query;
+    lookupInput.removeAttribute('aria-invalid');
+    const url = new URL(location.href);
+    url.searchParams.set('q', query);
+    window.history.replaceState(null, '', url);
     setLookupMsg('查询中…');
+
+    let ip = query;
+    if (kind === 'domain') {
+      const resolved = await resolveDomain(query);
+      if (seq !== lookupSeq) return;
+      if ('error' in resolved) {
+        setLookupMsg(
+          resolved.error === 'none'
+            ? '域名没有解析到 IPv4 或 IPv6 地址。'
+            : '域名解析失败，稍后再试。',
+          true,
+        );
+        return;
+      }
+      ip = resolved.ip;
+    }
 
     let info: LookupInfo | null = null;
     let via = '';
@@ -851,7 +1005,8 @@ const PING_SITES = [
       ? 'IPv6'
       : 'IPv4';
     setAddr(lookupResult.querySelector<HTMLElement>('[data-lookup-ip]')!, ip);
-    lookupResult.querySelector('[data-lookup-via]')!.textContent = `来自 ${via}`;
+    lookupResult.querySelector('[data-lookup-via]')!.textContent =
+      kind === 'domain' ? `${query} · 来自 ${via}` : `来自 ${via}`;
     for (const key of ['geo', 'asn'] as const) {
       const row = lookupResult.querySelector<HTMLElement>(
         `[data-lookup="${key}"]`,
@@ -861,7 +1016,18 @@ const PING_SITES = [
     }
     setLookupMsg('');
     lookupResult.hidden = false;
+  }
+
+  lookupForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void runLookup(lookupInput.value);
   });
+
+  const initialQuery = new URLSearchParams(location.search).get('q')?.trim();
+  if (initialQuery) {
+    lookupInput.value = initialQuery;
+    lookupForm.requestSubmit();
+  }
 
   // --- 站点延迟：每 ~2s 用 no-cors fetch 测一次各站 favicon.ico ---
 
@@ -1037,6 +1203,26 @@ const PING_SITES = [
   .addr-value.is-pending {
     color: var(--c-muted);
     font-weight: 400;
+  }
+
+  .addr-row[data-family] .addr-value.is-missing {
+    font-size: var(--t-sm);
+    font-weight: 400;
+    letter-spacing: 0;
+    cursor: default;
+  }
+
+  .addr-history {
+    margin: var(--s-2) 0 0;
+    font-family: var(--ff-mono);
+    font-size: var(--t-xs);
+    color: var(--c-muted);
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+
+  .addr-history :global(.is-changed) {
+    color: var(--c-seal);
   }
 
   .family {
