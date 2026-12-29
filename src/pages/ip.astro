@@ -509,44 +509,71 @@ import Base from '../layouts/Base.astro';
   }
 
   // pconline has no CORS headers, so load its JSONP inside a sandboxed iframe
-  // (opaque origin) and take only the IP back via postMessage.
+  // (opaque origin) and take only the IP back via postMessage. Its WAF is
+  // flaky like ipip.net's, so failed loads are retried.
   (function probePconline() {
-    let settled = false;
-    let timer = 0;
-    let onMessage = (e: MessageEvent) => {};
+    const MAX_TRIES = 5;
+    let attempt = 0;
 
-    const frame = document.createElement('iframe');
-    frame.setAttribute('sandbox', 'allow-scripts');
-    frame.hidden = true;
+    const tryOnce = () => {
+      attempt += 1;
+      let settled = false;
+      let timer = 0;
+      let onMessage: (e: MessageEvent) => void = () => {};
 
-    const finish = (res?: { ip: string; detail: string }) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      window.removeEventListener('message', onMessage);
-      frame.remove();
-      if (res) recordResult('国内', 'pconline', res.ip, res.detail);
-      else recordFailure('国内');
+      const frame = document.createElement('iframe');
+      frame.setAttribute('sandbox', 'allow-scripts');
+      // pconline's WAF returns 403 when Referer is a third-party site.
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.hidden = true;
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        window.removeEventListener('message', onMessage);
+        frame.remove();
+      };
+
+      const finish = (res?: { ip: string; detail: string }) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (res) recordResult('国内', 'pconline', res.ip, res.detail);
+        else if (attempt < MAX_TRIES) setTimeout(tryOnce, 800);
+        else recordFailure('国内');
+      };
+
+      onMessage = (e: MessageEvent) => {
+        if (e.source !== frame.contentWindow) return;
+        const msg = e.data;
+        if (!msg) return;
+        if (msg.pconlineError) {
+          finish();
+          return;
+        }
+        const d = msg.pconline;
+        if (!d || typeof d.ip !== 'string') return;
+        if (!IP_RE.test(d.ip)) {
+          finish();
+          return;
+        }
+        finish({
+          ip: d.ip,
+          detail: typeof d.addr === 'string' ? d.addr : '',
+        });
+      };
+
+      window.addEventListener('message', onMessage);
+      timer = window.setTimeout(() => finish(), 4000);
+      frame.srcdoc =
+        '<!doctype html><meta name="referrer" content="no-referrer">' +
+        '<script>window.IPCallBack = function (d) {' +
+        "parent.postMessage({ pconline: d }, '*'); };" +
+        '<\/script><script src="https://whois.pconline.com.cn/ipJson.jsp" ' +
+        'onerror="parent.postMessage({ pconlineError: true }, \'*\')"><\/script>';
+      document.body.append(frame);
     };
 
-    onMessage = (e: MessageEvent) => {
-      if (e.source !== frame.contentWindow) return;
-      const d = e.data?.pconline;
-      if (!d || typeof d.ip !== 'string') return;
-      if (!IP_RE.test(d.ip)) return;
-      finish({
-        ip: d.ip,
-        detail: typeof d.addr === 'string' ? d.addr : '',
-      });
-    };
-
-    window.addEventListener('message', onMessage);
-    timer = window.setTimeout(() => finish(), 8000);
-    frame.srcdoc =
-      '<!doctype html><script>window.IPCallBack = function (d) {' +
-      "parent.postMessage({ pconline: d }, '*'); };" +
-      '<\/script><script src="https://whois.pconline.com.cn/ipJson.jsp"><\/script>';
-    document.body.append(frame);
+    tryOnce();
   })();
 </script>
 
