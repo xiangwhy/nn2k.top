@@ -1,5 +1,17 @@
 ---
 import Base from '../layouts/Base.astro';
+
+// 浏览器直连测延迟的站点；行上带 data-url，脚本从 DOM 读。
+const PING_SITES = [
+  { name: '字节跳动', group: '国内', url: 'https://www.toutiao.com/favicon.ico' },
+  { name: 'Bilibili', group: '国内', url: 'https://www.bilibili.com/favicon.ico' },
+  { name: '微信', group: '国内', url: 'https://mp.weixin.qq.com/favicon.ico' },
+  { name: '淘宝', group: '国内', url: 'https://www.taobao.com/favicon.ico' },
+  { name: 'GitHub', group: '国际', url: 'https://github.com/favicon.ico' },
+  { name: 'jsDelivr', group: '国际', url: 'https://cdn.jsdelivr.net/favicon.ico' },
+  { name: 'Cloudflare', group: '国际', url: 'https://www.cloudflare.com/favicon.ico' },
+  { name: 'YouTube', group: '国际', url: 'https://www.youtube.com/favicon.ico' },
+];
 ---
 
 <Base title="本机 IP" description="看看你这次访问是从哪里来的。">
@@ -116,6 +128,39 @@ import Base from '../layouts/Base.astro';
           ))
         }
       </div>
+    </section>
+
+    <section class="pings" aria-labelledby="pings-title">
+      <h2 id="pings-title">站点延迟</h2>
+      <p class="source-note">
+        每 2 秒由浏览器直接请求各站点的 favicon.ico，保留最近 12 次。数字为有效结果的中位数，红色短横表示超时，切到后台暂停。
+      </p>
+      {
+        ['国内', '国际'].map((group) => (
+          <section class="ping-group">
+            <h3 class="group-title">{group}</h3>
+            {PING_SITES.filter((site) => site.group === group).map((site) => (
+              <div class="ping-row" data-url={site.url}>
+                <span class="ping-name">{site.name}</span>
+                <span class="ping-right">
+                  <span
+                    class="ping-num"
+                    data-ping-num
+                    title="最近 12 次有效结果的中位数"
+                  >
+                    —
+                  </span>
+                  <span class="ping-bars" aria-hidden="true">
+                    {Array.from({ length: 12 }, () => (
+                      <span class="ping-bar" />
+                    ))}
+                  </span>
+                </span>
+              </div>
+            ))}
+          </section>
+        ))
+      }
     </section>
 
     <noscript>
@@ -754,6 +799,111 @@ import Base from '../layouts/Base.astro';
     setLookupMsg('');
     lookupResult.hidden = false;
   });
+
+  // --- 站点延迟：每 ~2s 用 no-cors fetch 测一次各站 favicon.ico ---
+
+  const PING_INTERVAL = 2000;
+  const PING_TIMEOUT = 3000;
+  const PING_WINDOW = 12;
+
+  const pingSites = [
+    ...document.querySelectorAll<HTMLElement>('.ping-row'),
+  ].map((row) => ({
+    url: row.dataset.url!,
+    num: row.querySelector<HTMLElement>('[data-ping-num]')!,
+    bars: [...row.querySelectorAll<HTMLElement>('.ping-bar')],
+    samples: [] as (number | null)[],
+  }));
+
+  async function pingOnce(url: string): Promise<number | null> {
+    const t0 = performance.now();
+    try {
+      await fetch(`${url}?t=${Date.now()}`, {
+        mode: 'no-cors',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(PING_TIMEOUT),
+      });
+      return Math.round(performance.now() - t0);
+    } catch {
+      return null;
+    }
+  }
+
+  function renderPing(site: (typeof pingSites)[number]) {
+    const valid = site.samples.filter((v): v is number => v != null);
+    const max = Math.max(...valid, 1);
+    const offset = PING_WINDOW - site.samples.length; // 未测的格子在左侧，最新始终最右
+
+    site.bars.forEach((bar, i) => {
+      const value = i < offset ? undefined : site.samples[i - offset];
+      bar.className = 'ping-bar';
+      bar.style.height = '';
+      bar.removeAttribute('title');
+      if (value === undefined) return;
+      if (value === null) {
+        bar.classList.add('is-fail');
+        bar.title = '超时';
+        return;
+      }
+      bar.classList.add('is-on');
+      bar.style.height = `${Math.max(2, Math.round(20 * Math.sqrt(value / max)))}px`;
+      bar.title = `${value}ms`;
+    });
+
+    if (valid.length === 0) {
+      site.num.textContent = site.samples.length ? '超时' : '—';
+      site.num.classList.toggle('is-fail', site.samples.length > 0);
+      return;
+    }
+    const sorted = [...valid].sort((a, b) => a - b);
+    const mid = sorted.length >> 1;
+    const median =
+      sorted.length % 2
+        ? sorted[mid]
+        : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+    site.num.textContent = `${median}ms`;
+    site.num.classList.remove('is-fail');
+  }
+
+  let pingTimer = 0;
+  let pingRunning = false;
+
+  async function pingRound() {
+    if (pingRunning || document.visibilityState !== 'visible') return;
+    pingRunning = true;
+    const started = performance.now();
+    await Promise.all(
+      pingSites.map(async (site) => {
+        const value = await pingOnce(site.url);
+        site.samples.push(value);
+        if (site.samples.length > PING_WINDOW) site.samples.shift();
+        renderPing(site);
+      }),
+    );
+    pingRunning = false;
+    if (document.visibilityState === 'visible') {
+      pingTimer = window.setTimeout(
+        pingRound,
+        Math.max(200, PING_INTERVAL - (performance.now() - started)),
+      );
+    }
+  }
+
+  if (document.visibilityState === 'visible') {
+    // 等页面自身那批跨域请求先跑完，免得首批样本被挤高
+    pingTimer = window.setTimeout(pingRound, 2000);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      if (!pingRunning) {
+        clearTimeout(pingTimer);
+        pingTimer = window.setTimeout(pingRound, 300);
+      }
+    } else {
+      clearTimeout(pingTimer);
+    }
+  });
 </script>
 
 <style>
@@ -1115,6 +1265,77 @@ import Base from '../layouts/Base.astro';
     font-family: var(--ff-mono);
     font-size: var(--t-xs);
     color: var(--c-muted);
+  }
+
+  .pings {
+    margin-top: var(--s-12);
+  }
+
+  .pings h2 {
+    font-size: var(--t-xl);
+    margin-bottom: var(--s-2);
+  }
+
+  .ping-group + .ping-group {
+    margin-top: var(--s-8);
+  }
+
+  .ping-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--s-3);
+    padding-block: var(--s-2);
+    border-bottom: 1px solid var(--c-rule);
+  }
+
+  .ping-name {
+    font-size: var(--t-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .ping-right {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    flex: none;
+  }
+
+  .ping-num {
+    font-family: var(--ff-mono);
+    font-size: var(--t-xs);
+    color: var(--c-muted);
+    min-width: 3.6rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ping-num.is-fail {
+    color: var(--c-seal);
+  }
+
+  .ping-bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 20px;
+    width: 58px;
+  }
+
+  .ping-bar {
+    width: 3px;
+    height: 2px;
+    background: var(--c-rule);
+    border-radius: 1px;
+  }
+
+  .ping-bar.is-on {
+    background: var(--c-ink);
+  }
+
+  .ping-bar.is-fail {
+    background: var(--c-seal);
+    height: 2px;
   }
 
   @media (max-width: 480px) {
