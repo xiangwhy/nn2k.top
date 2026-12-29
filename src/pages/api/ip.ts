@@ -10,8 +10,6 @@ type CfFields = {
   region?: string;
   city?: string;
   colo?: string;
-  httpProtocol?: string;
-  tlsVersion?: string;
 };
 
 export const GET: APIRoute = (context) => {
@@ -33,8 +31,6 @@ export const GET: APIRoute = (context) => {
     region: cf.region,
     city: cf.city,
     colo: cf.colo,
-    http: cf.httpProtocol,
-    tls: cf.tlsVersion,
   };
 
   return new Response(JSON.stringify(data), {

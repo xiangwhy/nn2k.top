@@ -2,18 +2,18 @@
 
 个人作品集 · Astro + Cloudflare。
 
-栈：Astro 7 · `@astrojs/cloudflare` adapter · pnpm 11 · 自动部署到 Cloudflare Workers（通过 `wrangler deploy`），自定义域 `nn2k.top`。
+栈：Astro 7 · `@astrojs/cloudflare` adapter · pnpm 11 · 自动部署到 Cloudflare Workers（通过 `cf deploy --prebuilt`），自定义域 `nn2k.top`。
 
 ## 本地开发
 
 ```sh
 pnpm install
 pnpm dev            # http://localhost:4321
-pnpm build          # 产物输出到 ./dist
+pnpm build          # 产物输出到 .cloudflare/output/v1/
 pnpm preview        # 本地预览构建产物
 ```
 
-需要 Node ≥ 22.23.4（astro 7.4 / mdx 8 起的要求）。
+需要 Node ≥ 22.23.4（astro 7 的要求）。
 
 ### pnpm 11 注意（本地）
 
@@ -45,7 +45,7 @@ Cloudflare Pages 默认装 pnpm 10.x。pnpm 10 对 `pnpm-workspace.yaml` 的处�
 ```
 src/content/projects/
   my-project.md
-  another-thing.mdx
+  another-project.md
 ```
 
 frontmatter 字段（schema 见 `src/content.config.ts`）：
@@ -58,12 +58,11 @@ frontmatter 字段（schema 见 `src/content.config.ts`）：
 | `tags`     | ✗    | 标签数组                                   |
 | `link`     | ✗    | 线上地址（可访问的 URL）                   |
 | `repo`     | ✗    | 源码仓库 URL                               |
-| `cover`    | ✗    | 封面图路径（`/covers/foo.jpg`）           |
 | `featured` | ✗    | `true` 时出现在首页 hero                   |
 | `draft`    | ✗    | `true` 时构建排除，便于写未完成的内容     |
 | `order`    | ✗    | 排序权重，数字越大越靠前                   |
 
-正文用标准 markdown，可加 `.mdx` 文件使用组件。
+正文用标准 markdown。
 
 ## 部署
 
@@ -155,7 +154,7 @@ src/
 └── styles/global.css      # 设计 token + 基础排版
 
 根目录：
-├── astro.config.mjs       # CF adapter + sitemap + mdx 集成
+├── astro.config.mjs       # CF adapter + sitemap 集成
 ├── pnpm-workspace.yaml    # pnpm 11 allowBuilds（pnpm 10 兼容用 packages: []）
 ├── .npmrc                 # pnpm 10 兜底的 only-built-dependencies
 └── public/                # favicon / og-image / robots 等静态资源
@@ -166,13 +165,12 @@ src/
 - 暖纸 `#F1EEE7` + 墨黑 `#1A1814` + 一处朱砂红 `#B5302A`
 - 标题 IBM Plex Serif，正文中文字体走系统栈
 - 签名元素：印章（`src/components/Seal.astro`），字符当前是「翔」，出现在 Header 品牌名旁 + 首页 hero 各一次
-- 暗色模式跟随系统 `prefers-color-scheme`，自动切换调色板
+- 只做浅色模式（暖纸底），不提供暗色切换
 - 设计有意避开 AI 默认三模板（奶油 + 衬线 / 纯黑 + 荧光 / 报纸分栏）
 
 ## 待办
 
 - [x] 替换 `src/content/projects/placeholder-*.md` 为真实项目（`6af2144`）
 - [x] 写 `src/pages/about.astro` 正文（`6af2144`）
-- [x] `/links/` 文章流 + RSS（commit 待）
-- [ ] 3 个项目 markdown 的项目背景段 TODO 填具体动机
+- [x] `/links/` 文章流 + RSS
 - [ ] （可选）评论 / 分析：Giscus + Plausible / Umami 都免费，按需接入
