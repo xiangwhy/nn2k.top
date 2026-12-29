@@ -56,7 +56,7 @@ const PING_SITES = [
     </dl>
 
     <section class="lookup" aria-labelledby="lookup-title">
-      <h2 id="lookup-title">查询任意 IP</h2>
+      <h2 id="lookup-title">查询 IP 或域名</h2>
       <p class="lookup-note">
         输入任意 IPv4、IPv6 地址或域名（域名经 Cloudflare DoH 解析），查看归属地和运营商。查询由浏览器直接发往第三方接口。
       </p>
@@ -797,7 +797,7 @@ const PING_SITES = [
   for (const source of sources) startSource(source);
   startPconline();
 
-  // --- 查询任意 IP ---
+  // --- 查询 IP 或域名 ---
 
   const lookupForm = document.getElementById('lookup-form') as HTMLFormElement;
   const lookupInput = document.getElementById(
@@ -1354,7 +1354,7 @@ const PING_SITES = [
     background: transparent;
     border: 1px solid var(--c-rule);
     border-radius: 2px;
-    padding: 0.1rem var(--s-2);
+    padding: 0.25rem var(--s-2);
     cursor: pointer;
     transition: border-color 0.15s ease;
   }
@@ -1542,6 +1542,7 @@ const PING_SITES = [
     font-family: var(--ff-mono);
     font-size: var(--t-xs);
     color: var(--c-muted);
+    overflow-wrap: anywhere;
   }
 
   .pings {

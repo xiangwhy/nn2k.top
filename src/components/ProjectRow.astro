@@ -202,6 +202,11 @@ const { data } = project;
     .body {
       grid-area: body;
     }
+    /* Narrow column: two lines clips almost every summary; allow four. */
+    .summary {
+      -webkit-line-clamp: 4;
+      line-clamp: 4;
+    }
     .meta {
       grid-area: meta;
     }
