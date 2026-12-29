@@ -43,9 +43,9 @@ import Base from '../layouts/Base.astro';
     </dl>
 
     <section class="lookup" aria-labelledby="lookup-title">
-      <h2 id="lookup-title">查询其他 IP</h2>
+      <h2 id="lookup-title">查询任意 IP</h2>
       <p class="lookup-note">
-        输入任意 IPv4 或 IPv6 地址，看它的归属地和运营商。查询由浏览器直接发往 ipwho.is，失败时改用 ipinfo.io。
+        输入任意 IPv4 或 IPv6 地址，查看归属地和运营商。查询由浏览器直接发往第三方接口。
       </p>
       <form class="lookup-form" id="lookup-form">
         <input
@@ -57,21 +57,29 @@ import Base from '../layouts/Base.astro';
           autocomplete="off"
           autocapitalize="off"
           spellcheck="false"
-          placeholder="例如 8.8.8.8 或 2400:3200::1"
+          enterkeyhint="go"
+          placeholder="输入 IPv4 或 IPv6 地址"
         />
-        <button type="submit" class="copy-btn lookup-btn">查询</button>
+        <button type="submit" class="lookup-btn">查询</button>
       </form>
       <p class="lookup-msg" id="lookup-msg" role="status" aria-live="polite" hidden></p>
-      <dl class="facts lookup-result" id="lookup-result" hidden>
-        <div class="fact" data-lookup="geo">
-          <dt>归属地</dt>
-          <dd></dd>
+      <div class="lookup-result" id="lookup-result" hidden>
+        <div class="lookup-hit">
+          <span class="family" data-lookup-family></span>
+          <span class="lookup-hit-ip" data-lookup-ip></span>
+          <span class="lookup-via" data-lookup-via></span>
         </div>
-        <div class="fact" data-lookup="asn">
-          <dt>ASN / 运营商</dt>
-          <dd></dd>
-        </div>
-      </dl>
+        <dl class="facts">
+          <div class="fact" data-lookup="geo">
+            <dt>归属地</dt>
+            <dd></dd>
+          </div>
+          <div class="fact" data-lookup="asn">
+            <dt>ASN / 运营商</dt>
+            <dd></dd>
+          </div>
+        </dl>
+      </div>
     </section>
 
     <section class="sources" aria-labelledby="sources-title">
@@ -643,10 +651,12 @@ import Base from '../layouts/Base.astro';
   type LookupInfo = { geo: string; asn: string };
 
   const lookupSources: {
+    name: string;
     url: (ip: string) => string;
     parse: (d: any) => LookupInfo | null;
   }[] = [
     {
+      name: 'ipwho.is',
       url: (ip) => `https://ipwho.is/${ip}`,
       parse: (d) => {
         if (d?.success !== true) return null;
@@ -664,6 +674,7 @@ import Base from '../layouts/Base.astro';
       },
     },
     {
+      name: 'ipinfo.io',
       url: (ip) => `https://ipinfo.io/${ip}/json`,
       parse: (d) => {
         if (!d?.ip || d.bogon) return null;
@@ -676,10 +687,15 @@ import Base from '../layouts/Base.astro';
     },
   ];
 
-  function setLookupMsg(text: string) {
+  function setLookupMsg(text: string, isError = false) {
     lookupMsg.textContent = text;
     lookupMsg.hidden = !text;
+    lookupMsg.classList.toggle('is-error', isError);
   }
+
+  lookupInput.addEventListener('input', () => {
+    lookupInput.removeAttribute('aria-invalid');
+  });
 
   lookupForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -688,19 +704,22 @@ import Base from '../layouts/Base.astro';
 
     const ip = parseIp(lookupInput.value);
     if (!ip) {
-      setLookupMsg('请输入合法的 IPv4 或 IPv6 地址');
+      lookupInput.setAttribute('aria-invalid', 'true');
+      setLookupMsg('请输入合法的 IPv4 或 IPv6 地址', true);
       return;
     }
     lookupInput.value = ip;
     setLookupMsg('查询中…');
 
     let info: LookupInfo | null = null;
+    let via = '';
     let reserved = false;
     for (const src of lookupSources) {
       try {
         const d = await fetchJson(src.url(ip));
         if (d?.success === false || d?.bogon) reserved = true;
         info = src.parse(d);
+        if (info) via = src.name;
       } catch {
         continue;
       }
@@ -713,10 +732,18 @@ import Base from '../layouts/Base.astro';
         reserved
           ? '这个地址属于内网或保留地址，没有公开的归属信息。'
           : '查询失败，稍后再试。',
+        !reserved,
       );
       return;
     }
 
+    lookupResult.querySelector('[data-lookup-family]')!.textContent = ip.includes(
+      ':',
+    )
+      ? 'IPv6'
+      : 'IPv4';
+    setAddr(lookupResult.querySelector<HTMLElement>('[data-lookup-ip]')!, ip);
+    lookupResult.querySelector('[data-lookup-via]')!.textContent = `来自 ${via}`;
     for (const key of ['geo', 'asn'] as const) {
       const row = lookupResult.querySelector<HTMLElement>(
         `[data-lookup="${key}"]`,
@@ -1025,8 +1052,31 @@ import Base from '../layouts/Base.astro';
     outline-offset: 2px;
   }
 
+  .lookup-input[aria-invalid="true"] {
+    border-color: var(--c-seal);
+  }
+
   .lookup-btn {
+    font-family: var(--ff-mono);
+    font-size: var(--t-sm);
+    font-weight: 500;
+    color: var(--c-paper);
+    background: var(--c-seal);
+    border: 1px solid var(--c-seal);
+    border-radius: 2px;
     padding-inline: var(--s-4);
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .lookup-btn:hover {
+    background: color-mix(in srgb, var(--c-seal) 85%, var(--c-ink));
+    border-color: color-mix(in srgb, var(--c-seal) 85%, var(--c-ink));
+  }
+
+  .lookup-btn:focus-visible {
+    outline: 2px solid var(--c-seal);
+    outline-offset: 3px;
   }
 
   .lookup-msg {
@@ -1036,15 +1086,52 @@ import Base from '../layouts/Base.astro';
     color: var(--c-muted);
   }
 
+  .lookup-msg.is-error {
+    color: var(--c-seal);
+  }
+
   .lookup-result {
     margin-top: var(--s-4);
     border-top: 1px solid var(--c-rule);
+  }
+
+  .lookup-hit {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: baseline;
+    column-gap: var(--s-3);
+    padding-block: var(--s-3);
+    border-bottom: 1px solid var(--c-rule);
+  }
+
+  .lookup-hit-ip {
+    font-family: var(--ff-mono);
+    font-size: clamp(var(--t-base), 2.8vw, var(--t-lg));
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .lookup-via {
+    font-family: var(--ff-mono);
+    font-size: var(--t-xs);
+    color: var(--c-muted);
   }
 
   @media (max-width: 480px) {
     .fact {
       grid-template-columns: 1fr;
       gap: var(--s-1);
+    }
+
+    /* IPv6 要占满宽度才不折行；来源挪到第二行右对齐 */
+    .lookup-hit {
+      grid-template-columns: auto minmax(0, 1fr);
+      row-gap: var(--s-1);
+    }
+
+    .lookup-via {
+      grid-column: 1 / -1;
+      text-align: right;
     }
   }
 </style>
