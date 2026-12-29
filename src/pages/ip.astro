@@ -59,7 +59,27 @@ import Base from '../layouts/Base.astro';
       <p class="source-note">
         下面这些站点以及顶部的 IPv4 / IPv6 探测（icanhazip.com、ident.me）都由你的浏览器直接访问。不同站点看到不同 IP，多半是走了分流。
       </p>
-      <ul class="source-list" id="source-list"></ul>
+      <div class="source-groups">
+        {
+          ['国内', '国际'].map((group) => (
+            <section class="source-group">
+              <h3 class="group-title">{group}</h3>
+              {['v4', 'v6'].map((family) => (
+                <div class="source-cell" data-group={group} data-family={family}>
+                  <span class="cell-family">
+                    {family === 'v4' ? 'IPv4' : 'IPv6'}
+                  </span>
+                  <div class="cell-entries" data-entries>
+                    <div class="entry is-pending">
+                      <span class="entry-ip">读取中…</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </section>
+          ))
+        }
+      </div>
     </section>
 
     <noscript>
@@ -81,9 +101,12 @@ import Base from '../layouts/Base.astro';
     tls?: string;
   };
 
+  type Group = '国内' | '国际';
+  type Family = 'v4' | 'v6';
+
   type Source = {
     name: string;
-    kind: '国内' | '国际';
+    group: Group;
     url: string;
     tries?: number;
     parse: (text: string) => { ip: string; detail: string } | null;
@@ -297,12 +320,21 @@ import Base from '../layouts/Base.astro';
     }
   }
 
-  // --- 多站点对照 ---
+  // --- 多站点对照：国内 / 国际分组，组内分 IPv4 / IPv6 ---
+
+  const results: Record<
+    Group,
+    Record<Family, Map<string, { name: string; detail: string }[]>>
+  > = {
+    国内: { v4: new Map(), v6: new Map() },
+    国际: { v4: new Map(), v6: new Map() },
+  };
+  const groupPending: Record<Group, number> = { 国内: 2, 国际: 4 };
 
   const sources: Source[] = [
     {
       name: 'ipip.net',
-      kind: '国内',
+      group: '国内',
       url: 'https://myip.ipip.net/',
       tries: 4,
       parse: (text) => {
@@ -315,7 +347,7 @@ import Base from '../layouts/Base.astro';
     },
     {
       name: 'IPinfo.io',
-      kind: '国际',
+      group: '国际',
       url: 'https://ipinfo.io/json',
       parse: (text) => {
         const d = JSON.parse(text);
@@ -326,7 +358,7 @@ import Base from '../layouts/Base.astro';
     },
     {
       name: 'ipapi.is',
-      kind: '国际',
+      group: '国际',
       url: 'https://api.ipapi.is/',
       parse: (text) => {
         const d = JSON.parse(text);
@@ -337,7 +369,7 @@ import Base from '../layouts/Base.astro';
     },
     {
       name: 'ipwho.is',
-      kind: '国际',
+      group: '国际',
       url: 'https://ipwho.is/',
       parse: (text) => {
         const d = JSON.parse(text);
@@ -356,7 +388,7 @@ import Base from '../layouts/Base.astro';
     },
     {
       name: 'Cloudflare',
-      kind: '国际',
+      group: '国际',
       url: 'https://www.cloudflare.com/cdn-cgi/trace',
       parse: (text) => {
         const trace: Record<string, string> = {};
@@ -374,7 +406,7 @@ import Base from '../layouts/Base.astro';
     },
   ];
 
-  const sourceList = document.getElementById('source-list')!;
+  const TOTAL_SOURCES = sources.length + 1; // + pconline (JSONP)
   const summaryEl = document.getElementById('source-summary')!;
 
   let done = 0;
@@ -383,67 +415,127 @@ import Base from '../layouts/Base.astro';
 
   function updateSummary() {
     if (responded === 0) {
-      summaryEl.textContent =
-        done === sources.length ? '都没响应' : '';
+      summaryEl.textContent = done === TOTAL_SOURCES ? '都没响应' : '';
       return;
     }
-    summaryEl.textContent = `已响应 ${responded}/${sources.length} · ${seenIps.size} 个不同 IP`;
+    summaryEl.textContent = `已响应 ${responded}/${TOTAL_SOURCES} · ${seenIps.size} 个不同 IP`;
+  }
+
+  function renderGroup(group: Group) {
+    for (const family of ['v4', 'v6'] as const) {
+      const box = document.querySelector<HTMLElement>(
+        `[data-group="${group}"][data-family="${family}"] [data-entries]`,
+      )!;
+      box.replaceChildren();
+
+      const bucket = results[group][family];
+      if (bucket.size === 0) {
+        const entry = document.createElement('div');
+        entry.className = 'entry is-empty';
+        const ipEl = document.createElement('span');
+        ipEl.className = 'entry-ip';
+        ipEl.textContent =
+          groupPending[group] === 0
+            ? `没有站点走 ${family === 'v4' ? 'IPv4' : 'IPv6'}`
+            : '读取中…';
+        entry.append(ipEl);
+        box.append(entry);
+        continue;
+      }
+
+      for (const [ip, metas] of bucket) {
+        const entry = document.createElement('div');
+        entry.className = 'entry';
+        const ipEl = document.createElement('span');
+        ipEl.className = 'entry-ip';
+        setAddr(ipEl, ip);
+        entry.append(ipEl);
+        for (const meta of metas) {
+          const srcEl = document.createElement('span');
+          srcEl.className = 'entry-src';
+          srcEl.textContent = meta.detail
+            ? `${meta.name} · ${meta.detail}`
+            : meta.name;
+          entry.append(srcEl);
+        }
+        box.append(entry);
+      }
+    }
+  }
+
+  function recordResult(group: Group, name: string, ip: string, detail: string) {
+    const family: Family = ip.includes(':') ? 'v6' : 'v4';
+    const bucket = results[group][family];
+    const metas = bucket.get(ip) ?? [];
+    metas.push({ name, detail });
+    bucket.set(ip, metas);
+
+    noteSourceIp(ip);
+    responded += 1;
+    done += 1;
+    groupPending[group] -= 1;
+    seenIps.add(ip);
+    updateSummary();
+    renderGroup(group);
+  }
+
+  function recordFailure(group: Group) {
+    done += 1;
+    groupPending[group] -= 1;
+    updateSummary();
+    renderGroup(group);
   }
 
   for (const source of sources) {
-    const li = document.createElement('li');
-    li.className = 'source-row';
-
-    const nameBox = document.createElement('div');
-    nameBox.className = 'source-name';
-    const site = document.createElement('span');
-    site.className = 'source-site';
-    site.textContent = source.name;
-    const kind = document.createElement('span');
-    kind.className = 'tag';
-    kind.textContent = source.kind;
-    nameBox.append(site, kind);
-
-    const result = document.createElement('div');
-    const ipEl = document.createElement('div');
-    ipEl.className = 'source-ip';
-    const addrEl = document.createElement('span');
-    addrEl.className = 'source-addr';
-    addrEl.textContent = '读取中…';
-    ipEl.append(addrEl);
-    const detailEl = document.createElement('span');
-    detailEl.className = 'source-detail';
-    result.append(ipEl, detailEl);
-
-    li.append(nameBox, result);
-    sourceList.append(li);
-
     fetchText(source.url, source.tries)
       .then((text) => {
         const parsed = source.parse(text);
         if (!parsed?.ip) throw new Error('unparsable');
-
-        addrEl.textContent = parsed.ip;
-        noteSourceIp(parsed.ip);
-        const fam = document.createElement('span');
-        fam.className = 'src-family';
-        fam.textContent = parsed.ip.includes(':') ? 'IPv6' : 'IPv4';
-        ipEl.append(fam);
-        detailEl.textContent = parsed.detail;
-
-        responded += 1;
-        seenIps.add(parsed.ip);
-        done += 1;
-        updateSummary();
+        recordResult(source.group, source.name, parsed.ip, parsed.detail);
       })
-      .catch(() => {
-        li.classList.add('is-failed');
-        addrEl.textContent = '无响应';
-        detailEl.textContent = '超时或被站点拦截';
-        done += 1;
-        updateSummary();
-      });
+      .catch(() => recordFailure(source.group));
   }
+
+  // pconline has no CORS headers, so load its JSONP inside a sandboxed iframe
+  // (opaque origin) and take only the IP back via postMessage.
+  (function probePconline() {
+    let settled = false;
+    let timer = 0;
+    let onMessage = (e: MessageEvent) => {};
+
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.hidden = true;
+
+    const finish = (res?: { ip: string; detail: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      window.removeEventListener('message', onMessage);
+      frame.remove();
+      if (res) recordResult('国内', 'pconline', res.ip, res.detail);
+      else recordFailure('国内');
+    };
+
+    onMessage = (e: MessageEvent) => {
+      if (e.source !== frame.contentWindow) return;
+      const d = e.data?.pconline;
+      if (!d || typeof d.ip !== 'string') return;
+      if (!/^[0-9a-fA-F.:]{2,45}$/.test(d.ip)) return;
+      finish({
+        ip: d.ip,
+        detail: typeof d.addr === 'string' ? d.addr : '',
+      });
+    };
+
+    window.addEventListener('message', onMessage);
+    timer = window.setTimeout(() => finish(), 8000);
+    frame.srcdoc =
+      '<!doctype html><script>window.IPCallBack = function (d) {' +
+      "parent.postMessage({ pconline: d }, '*'); };" +
+      '<\/script><script src="https://whois.pconline.com.cn/ipJson.jsp"><\/script>';
+    document.body.append(frame);
+  })();
 </script>
 
 <style>
@@ -638,65 +730,65 @@ import Base from '../layouts/Base.astro';
     margin: 0 0 var(--s-4);
   }
 
-  .source-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
+  .source-groups {
+    margin-top: var(--s-4);
   }
 
-  /* Source rows are built in JS, so they miss Astro's scoped-style attribute. */
-  .source-list :global(.source-row) {
+  .source-group + .source-group {
+    margin-top: var(--s-8);
+  }
+
+  .group-title {
+    font-size: var(--t-lg);
+    padding-bottom: var(--s-2);
+    border-bottom: 1px solid var(--c-rule);
+  }
+
+  .source-cell {
     display: grid;
-    grid-template-columns: 9rem 1fr;
-    gap: var(--s-1) var(--s-4);
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: var(--s-3);
+    align-items: baseline;
     padding-block: var(--s-3);
     border-bottom: 1px solid var(--c-rule);
   }
 
-  .source-list :global(.source-name) {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--s-1);
-  }
-
-  .source-list :global(.source-site) {
-    font-family: var(--ff-mono);
-    font-size: var(--t-sm);
-  }
-
-  .source-list :global(.source-ip) {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--s-2);
-    font-family: var(--ff-mono);
-    font-size: var(--t-sm);
-  }
-
-  .source-list :global(.source-addr) {
-    overflow-wrap: anywhere;
-  }
-
-  .source-list :global(.src-family) {
+  .cell-family {
     font-family: var(--ff-mono);
     font-size: var(--t-xs);
     color: var(--c-muted);
     border: 1px solid var(--c-rule);
     border-radius: 2px;
-    padding: 0 0.25rem;
+    padding: 0.05rem 0.3rem;
     letter-spacing: 0.04em;
   }
 
-  .source-list :global(.source-detail) {
-    display: block;
+  /* Entries are built in JS, so they miss Astro's scoped-style attribute. */
+  .cell-entries :global(.entry) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-1);
+  }
+
+  .cell-entries :global(.entry + .entry) {
+    margin-top: var(--s-3);
+  }
+
+  .cell-entries :global(.entry-ip) {
+    font-family: var(--ff-mono);
+    font-size: var(--t-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .cell-entries :global(.entry-src) {
     font-family: var(--ff-mono);
     font-size: var(--t-xs);
     color: var(--c-muted);
     overflow-wrap: anywhere;
   }
 
-  .source-list :global(.source-row.is-failed) :global(.source-addr) {
+  .cell-entries :global(.entry.is-empty) :global(.entry-ip),
+  .cell-entries :global(.entry.is-pending) :global(.entry-ip) {
     color: var(--c-muted);
   }
 
@@ -704,16 +796,6 @@ import Base from '../layouts/Base.astro';
     .fact {
       grid-template-columns: 1fr;
       gap: var(--s-1);
-    }
-
-    .source-list :global(.source-row) {
-      grid-template-columns: 1fr;
-    }
-
-    .source-list :global(.source-name) {
-      flex-direction: row;
-      align-items: baseline;
-      gap: var(--s-2);
     }
   }
 </style>
