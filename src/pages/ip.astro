@@ -133,7 +133,7 @@ const PING_SITES = [
     <section class="pings" aria-labelledby="pings-title">
       <h2 id="pings-title">站点延迟</h2>
       <p class="source-note">
-        每 2 秒由浏览器直接请求各站点的 favicon.ico，保留最近 12 次。数字为有效结果的中位数，红色短横表示超时，切到后台暂停。
+        每 2 秒由浏览器直接请求各站点的 favicon.ico，保留最近 12 次，柱子越高越慢（600ms 封顶，最深一根是最近一次）。数字为有效结果的中位数，红色短横表示超时，切到后台暂停。
       </p>
       {
         ['国内', '国际'].map((group) => (
@@ -805,6 +805,7 @@ const PING_SITES = [
   const PING_INTERVAL = 2000;
   const PING_TIMEOUT = 3000;
   const PING_WINDOW = 12;
+  const PING_FULL = 600; // 固定刻度，行与行之间柱高可直接比较
 
   const pingSites = [
     ...document.querySelectorAll<HTMLElement>('.ping-row'),
@@ -831,7 +832,6 @@ const PING_SITES = [
 
   function renderPing(site: (typeof pingSites)[number]) {
     const valid = site.samples.filter((v): v is number => v != null);
-    const max = Math.max(...valid, 1);
     const offset = PING_WINDOW - site.samples.length; // 未测的格子在左侧，最新始终最右
 
     site.bars.forEach((bar, i) => {
@@ -846,7 +846,8 @@ const PING_SITES = [
         return;
       }
       bar.classList.add('is-on');
-      bar.style.height = `${Math.max(2, Math.round(20 * Math.sqrt(value / max)))}px`;
+      if (i === PING_WINDOW - 1) bar.classList.add('is-last');
+      bar.style.height = `${Math.max(2, Math.round(20 * Math.sqrt(Math.min(value, PING_FULL) / PING_FULL)))}px`;
       bar.title = `${value}ms`;
     });
 
@@ -1285,7 +1286,7 @@ const PING_SITES = [
     justify-content: space-between;
     align-items: center;
     gap: var(--s-3);
-    padding-block: var(--s-2);
+    padding-block: var(--s-3);
     border-bottom: 1px solid var(--c-rule);
   }
 
@@ -1303,9 +1304,10 @@ const PING_SITES = [
 
   .ping-num {
     font-family: var(--ff-mono);
-    font-size: var(--t-xs);
-    color: var(--c-muted);
-    min-width: 3.6rem;
+    font-size: var(--t-sm);
+    font-weight: 500;
+    color: var(--c-ink);
+    min-width: 4rem;
     text-align: right;
     font-variant-numeric: tabular-nums;
   }
@@ -1330,6 +1332,10 @@ const PING_SITES = [
   }
 
   .ping-bar.is-on {
+    background: var(--c-muted);
+  }
+
+  .ping-bar.is-last {
     background: var(--c-ink);
   }
 
