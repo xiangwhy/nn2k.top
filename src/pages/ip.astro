@@ -85,8 +85,22 @@ import Base from '../layouts/Base.astro';
     name: string;
     kind: '国内' | '国际';
     url: string;
+    tries?: number;
     parse: (text: string) => { ip: string; detail: string } | null;
   };
+
+  // Non-2xx responses (ipip.net's flaky 400s) are retried; network errors are not.
+  async function fetchText(url: string, tries = 1): Promise<string> {
+    for (let attempt = 1; ; attempt++) {
+      const res = await fetch(url, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) return res.text();
+      if (attempt >= tries) throw new Error(String(res.status));
+      await new Promise((r) => setTimeout(r, 600));
+    }
+  }
 
   const statusEl = document.getElementById('status')!;
   const factsEl = document.getElementById('facts')!;
@@ -261,6 +275,7 @@ import Base from '../layouts/Base.astro';
       name: 'ipip.net',
       kind: '国内',
       url: 'https://myip.ipip.net/',
+      tries: 4,
       parse: (text) => {
         const m = text.match(
           /当前\s*IP[：:]\s*(\S+)\s*来自于[：:]\s*([\s\S]+)/,
@@ -374,11 +389,7 @@ import Base from '../layouts/Base.astro';
     li.append(nameBox, result);
     sourceList.append(li);
 
-    fetch(source.url, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
-      .then((res) => {
-        if (!res.ok) throw new Error(String(res.status));
-        return res.text();
-      })
+    fetchText(source.url, source.tries)
       .then((text) => {
         const parsed = source.parse(text);
         if (!parsed?.ip) throw new Error('unparsable');
